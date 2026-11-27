@@ -7,14 +7,14 @@
  * - Запрос статуса и автоматический выпуск SSL-сертификатов Let's Encrypt / Self-Signed
  */
 
-import { state, updateState } from '../state.js';
+import { state, updateState } from '../core/state.js';
 import { apiFetch } from '../api.js';
 import { getServerHost, setServerHost } from '../config.js';
 import { showToast } from './toast.js';
-import { showConfirm } from './notifications.js';
-import { icon } from '../icons.js';
+import { showConfirm } from './dialogs/notifications.js';
+import { icon } from '../core/icons.js';
 import { updateUserInfoUI } from './playerControls.js';
-import { openQrModal } from './modals.js';
+import { openQrModal } from './dialogs/modals.js';
 import { switchView } from './navigation.js';
 
 export function initSettingsView() {

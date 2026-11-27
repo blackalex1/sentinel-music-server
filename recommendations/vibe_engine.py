@@ -82,7 +82,7 @@ class VibeEngine:
                 only_network=True
             )
             if self.session_factory:
-                discovery_buffer_manager.session_factory = self.session_factory
+                discovery_buffer_manager.ensure_session_factory(self.session_factory)
                 discovery_buffer_manager.trigger_background_refill()
 
             if cand_discovery:
@@ -110,7 +110,7 @@ class VibeEngine:
                 only_network=False
             )
             if self.session_factory:
-                discovery_buffer_manager.session_factory = self.session_factory
+                discovery_buffer_manager.ensure_session_factory(self.session_factory)
                 discovery_buffer_manager.trigger_background_refill()
 
             if cand_discovery:

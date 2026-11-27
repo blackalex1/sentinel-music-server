@@ -2,15 +2,14 @@
  * Модуль управления модальными окнами (Авторизация, Плейлисты, Настройки сервера).
  */
 
-import { state, updateState } from '../state.js';
-import { apiFetch, apiLogin, apiRegister, createPlaylist, addTrackToPlaylist, deleteTrack, uploadTrackFiles, fetchQrCode, fetchQrHosts } from '../api.js';
-import { setAuthToken, getServerHost, setServerHost, getApiBase, API_BASE } from '../config.js';
-import { showToast, escapeHtml } from './toast.js';
-import { handleTrackDeleted } from '../player.js';
-import { loadLibraryTracks } from './trackList.js';
-import { icon } from '../icons.js';
-import { initRemoteConnect, selectPlaybackDevice, refreshDevicesHttp, requestDevices, getOrCreateDeviceId } from '../remote.js';
-import { switchView } from './navigation.js';
+import { state, updateState } from '../../core/state.js';
+import { apiFetch, apiLogin, apiRegister, createPlaylist, addTrackToPlaylist, deleteTrack, uploadTrackFiles, fetchQrCode, fetchQrHosts } from '../../api.js';
+import { setAuthToken, getServerHost, setServerHost, getApiBase, API_BASE } from '../../config.js';
+import { showToast, escapeHtml } from '../toast.js';
+import { handleTrackDeleted } from '../../player.js';
+import { icon } from '../../core/icons.js';
+import { initRemoteConnect, selectPlaybackDevice, refreshDevicesHttp, requestDevices, getOrCreateDeviceId } from '../../services/remote.js';
+import { switchView } from '../navigation.js';
 
 let pendingTrackForPlaylist = null;
 let pendingTrackToDelete = null;
@@ -105,6 +104,10 @@ export function setModalsCallbacks(callbacks = {}) {
 }
 
 export function setupModals() {
+  window.addEventListener('modal:new-playlist', () => {
+    showPlaylistModal();
+  });
+
   // Закрытие по клику на фон
   document.querySelectorAll('.modal-overlay').forEach(modal => {
     modal.addEventListener('click', (e) => {
@@ -514,7 +517,7 @@ export function setupModals() {
         }
 
         hideUploadTracksModal();
-        loadLibraryTracks();
+        window.dispatchEvent(new CustomEvent('library:reload'));
       } catch (err) {
         console.error('Ошибка загрузки файлов:', err);
         if (errorEl) {

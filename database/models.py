@@ -52,6 +52,51 @@ class Track(Base):
 
     created_at = Column(DateTime, default=utc_now, index=True)
 
+    def to_playlist_item_dict(self, position: int = 0) -> dict:
+        """Возвращает представление трека для элемента плейлиста."""
+        return {
+            "id": self.id,
+            "title": self.title,
+            "artist": self.artist,
+            "album": self.album,
+            "duration": self.duration,
+            "audio_format": self.audio_format,
+            "is_liked": bool(self.is_liked),
+            "position": position,
+        }
+
+    def to_discovery_dict(self) -> dict:
+        """Возвращает представление буферизованного трека для Потока."""
+        return {
+            "id": self.id,
+            "title": self.title,
+            "artist": self.artist,
+            "album": self.album,
+            "duration": self.duration,
+            "audio_format": self.audio_format,
+            "file_path": self.file_path,
+            "bpm": self.bpm,
+            "energy": self.energy,
+            "valence": self.valence,
+            "is_discovery": True,
+            "discovery_reason": "🔥 Свежая новинка из сети",
+            "is_buffer_track": True,
+        }
+
+    def apply_audio_features(self, features: dict, embedding_json: str) -> None:
+        """Применяет психоакустические признаки и спектральный эмбеддинг к треку."""
+        self.bpm = features["bpm"]
+        self.energy = features["energy"]
+        self.valence = features["valence"]
+        self.danceability = features["danceability"]
+        self.embedding_json = embedding_json
+
+    def apply_loudness(self, loudness_lufs: float, gain_db: float, peak_db: float) -> None:
+        """Сохраняет измеренные параметры нормализации громкости EBU R128."""
+        self.loudness_lufs = loudness_lufs
+        self.gain_db = gain_db
+        self.peak_db = peak_db
+
 
 class PlayHistory(Base):
     __tablename__ = "play_history"

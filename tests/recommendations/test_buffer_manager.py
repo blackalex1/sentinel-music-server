@@ -11,7 +11,7 @@ def test_buffer_manager_lifecycle(tmp_path, db_session):
     music_dir = str(tmp_path / "music")
     buf_manager = DiscoveryBufferManager(music_dir=music_dir)
     assert os.path.exists(buf_manager.buffer_dir)
-    assert os.path.exists(buf_manager.history_json_path)
+    assert buf_manager.history_exists()
 
     # 1. Создаем тестовый трек в буферной папке
     file_path = os.path.join(buf_manager.buffer_dir, "test_song.flac")

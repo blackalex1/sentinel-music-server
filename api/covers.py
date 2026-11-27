@@ -6,7 +6,8 @@ from sqlalchemy.orm import Session
 
 from database.db import get_db
 from database.models import Track, User
-from core.security import get_current_user, get_current_admin_user, get_current_user_optional, is_safe_track_file_path
+from core.security import is_safe_track_file_path
+from api.deps import get_current_user, get_current_admin_user, get_current_user_optional
 from plugin_system.manager import plugin_manager
 
 router = APIRouter(prefix="/covers", tags=["Обложки"])

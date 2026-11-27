@@ -44,5 +44,23 @@ class Settings(BaseSettings):
         extra="ignore"
     )
 
+    DEFAULT_CLIENT_ORIGINS: list[str] = [
+        "http://localhost",
+        "http://localhost:8000",
+        "http://127.0.0.1",
+        "http://127.0.0.1:8000",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "tauri://localhost",
+    ]
+
+    def get_cors_origins(self) -> list[str]:
+        """Возвращает объединённый список разрешённых CORS-источников."""
+        raw = self.ALLOWED_ORIGINS or os.getenv("ALLOWED_ORIGINS", "")
+        if raw.strip():
+            user_origins = [o.strip() for o in raw.split(",") if o.strip()]
+            return list(dict.fromkeys(self.DEFAULT_CLIENT_ORIGINS + user_origins))
+        return list(self.DEFAULT_CLIENT_ORIGINS)
+
 
 settings = Settings()

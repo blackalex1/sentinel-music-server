@@ -3,7 +3,7 @@
  * Раскрывается при клике на миниатюру обложки в левом нижнем углу интерфейса.
  */
 
-import { icon } from '../icons.js';
+import { icon } from '../core/icons.js';
 
 export function renderExpandedPlayer() {
   return `

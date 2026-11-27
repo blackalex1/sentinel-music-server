@@ -2,7 +2,7 @@
  * Модуль фонового опроса Watchdog и автообновления фонотеки при скачивании новых треков.
  */
 
-import { state } from '../state.js';
+import { state } from '../core/state.js';
 import { fetchWatcherStatus } from '../api.js';
 import { showToast } from './toast.js';
 import { loadRecentTracks, loadLibraryTracks, setTotalTracksCount, loadMoodCollectionCounts } from './trackList.js';

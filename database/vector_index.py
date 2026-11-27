@@ -5,8 +5,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text, func
 
 from database.models import Track
-from recommendations.embeddings import deserialize_vector, cosine_similarity
-from recommendations.mood import apply_mood_filter
+from core.vectors import deserialize_vector, cosine_similarity
+from database.mood import apply_mood_filter
 
 
 _HAS_PGVECTOR = False

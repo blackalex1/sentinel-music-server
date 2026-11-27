@@ -2,12 +2,7 @@
  * Модуль навигации по разделам интерфейса и переключения экранов.
  */
 
-import { state, updateState } from '../state.js';
-import { showPlaylistModal } from './modals.js';
-import { loadLibraryTracks, loadRecentTracks, disconnectTracksScrollObserver, disconnectMainTracksScrollObserver } from './trackList.js';
-import { loadPlaylistsData, closePlaylistDetails } from './playlists.js';
-import { loadDuplicates } from './duplicates.js';
-import { toggleLyricsOverlay } from '../lyrics.js';
+import { state, updateState } from '../core/state.js';
 
 const pluginViews = new Map(); // viewId -> { containerId, onShow, onHide }
 
@@ -17,8 +12,6 @@ export function registerPluginNavigation(viewId, containerId, hooks = {}) {
 
 export function switchView(viewName, shouldReload = true) {
   updateState('currentView', viewName);
-  disconnectTracksScrollObserver();
-  disconnectMainTracksScrollObserver();
 
   // Обновляем активный пункт в боковом меню
   document.querySelectorAll('.nav-item').forEach(item => {
@@ -80,42 +73,8 @@ export function switchView(viewName, shouldReload = true) {
     try { pluginHook.onShow(); } catch (err) { console.error(err); }
   }
 
-  // Обновляем контент в зависимости от вкладки
-  if (viewName === 'tracks') {
-    if (shouldReload) {
-      // Сбрасываем поисковую строку при явном открытии фонотеки
-      const searchInput = document.getElementById('searchInput');
-      const searchClear = document.getElementById('searchClear');
-      if (searchInput && searchInput.value) {
-        searchInput.value = '';
-      }
-      if (searchClear) {
-        searchClear.style.display = 'none';
-      }
-      if (state.searchQuery) {
-        updateState('searchQuery', '');
-        window.dispatchEvent(new CustomEvent('search:cleared'));
-      }
-
-      const titleEl = document.getElementById('tracksViewTitle');
-      if (titleEl) titleEl.textContent = 'Коллекция треков';
-      updateState('activePlaylist', null);
-      loadLibraryTracks();
-    }
-  } else if (viewName === 'playlists') {
-    if (shouldReload) {
-      closePlaylistDetails();
-      loadPlaylistsData();
-    }
-  } else if (viewName === 'main') {
-    if (shouldReload) {
-      loadRecentTracks();
-    }
-  } else if (viewName === 'duplicates') {
-    if (shouldReload) {
-      loadDuplicates();
-    }
-  } else if (viewName === 'settings') {
+  window.dispatchEvent(new CustomEvent('view:changed', { detail: { viewName, shouldReload } }));
+  if (viewName === 'settings') {
     window.dispatchEvent(new CustomEvent('settings:opened'));
   }
 }
@@ -139,13 +98,15 @@ export function setupNavigation() {
   const btnLyrics = document.getElementById('btnPlayerLyrics');
   if (btnLyrics) {
     btnLyrics.addEventListener('click', () => {
-      toggleLyricsOverlay();
+      window.dispatchEvent(new CustomEvent('lyrics:toggle'));
     });
   }
 
   // Кнопка добавления плейлиста в сайдбаре
   const btnAddPl = document.getElementById('btnAddPlaylist');
   if (btnAddPl) {
-    btnAddPl.addEventListener('click', () => showPlaylistModal());
+    btnAddPl.addEventListener('click', () => {
+      window.dispatchEvent(new CustomEvent('modal:new-playlist'));
+    });
   }
 }

@@ -24,11 +24,11 @@ function updateDynamicFilterChips(candidates) {
  * Модуль выбора альтернативных версий трека (Не та версия / Заменить).
  */
 
-import { state, updateState } from '../state.js';
+import { state, updateState } from '../core/state.js';
 import { fetchTrackCandidates, replaceTrackWithCandidate } from '../api.js';
 import { formatTime, playTrack, applyTrackLoudnessGain } from '../player.js';
 import { showToast, escapeHtml } from './toast.js';
-import { icon } from '../icons.js';
+import { icon } from '../core/icons.js';
 import { isCandidatePreviewSupported, toggleCandidatePreview, stopCandidatePreview, isCandidatePlaying } from '../candidatePreview.js';
 
 let currentModalTrack = null;

@@ -7,7 +7,7 @@
  * 4. Управление и автоматический выпуск SSL-сертификатов (Let's Encrypt / ACME).
  */
 
-import { icon } from '../../icons.js';
+import { icon } from '../../core/icons.js';
 
 export function renderSettingsView() {
   return `

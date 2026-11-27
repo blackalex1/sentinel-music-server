@@ -1,6 +1,6 @@
 import os
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Optional, Callable
 from sqlalchemy.orm import Session
 
 from database.models import Track, UserReaction
@@ -71,7 +71,11 @@ class BufferCleaner:
             history.save_history(records)
 
     @staticmethod
-    def cleanup_expired_tracks(db: Session, history: BufferHistory) -> int:
+    def cleanup_expired_tracks(
+        db: Session,
+        history: BufferHistory,
+        is_streaming_fn: Optional[Callable[[int], bool]] = None
+    ) -> int:
         """
         Проверяет срок жизни нелайкнутых треков (TTL = 3 дня).
         Удаляет файл с диска и запись из БД, но сохраняет метаданные в журнале навсегда.
@@ -96,8 +100,7 @@ class BufferCleaner:
 
             if now_dt >= exp_dt:
                 track_id = r.get("track_id")
-                from streaming.streamer import is_track_streaming
-                if track_id and is_track_streaming(track_id):
+                if track_id and is_streaming_fn and is_streaming_fn(track_id):
                     # Трек сейчас воспроизводится пользователем — пропускаем в этом цикле очистки
                     continue
 

@@ -29,6 +29,16 @@ class DiscoveryEngine:
         self._lock = threading.RLock()
         self._is_refreshing = False
 
+    def get_cached_candidates_snapshot(self, limit: int = 15) -> Tuple[int, List[Dict[str, Any]]]:
+        """Возвращает общее число закэшированных кандидатов и их срез для API."""
+        with self._lock:
+            return len(self._cache_candidates), list(self._cache_candidates[:limit])
+
+    def set_cached_candidates(self, candidates: List[Dict[str, Any]]) -> None:
+        """Обновляет кэш сетевых кандидатов."""
+        with self._lock:
+            self._cache_candidates = list(candidates)
+
     def get_seed_artists(self, db: Session, limit: int = 5, mood: Optional[str] = None) -> List[str]:
         """Определяет ключевых исполнителей вкусового профиля пользователя с учетом настроения."""
         seeds = []

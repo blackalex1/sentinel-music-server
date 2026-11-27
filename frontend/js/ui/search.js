@@ -6,9 +6,9 @@
  * - Предпрослушивание и сохранение треков в фонотеку в 1 клик
  */
 
-import { state, updateState } from '../state.js';
+import { state, updateState } from '../core/state.js';
 import { fetchTracks, searchCandidates, downloadCandidate } from '../api.js';
-import { icon } from '../icons.js';
+import { icon } from '../core/icons.js';
 import { showToast, escapeHtml } from './toast.js';
 import { stopCandidatePreview, toggleCandidatePreview, isCandidatePreviewSupported, isCandidatePlaying } from '../candidatePreview.js';
 import {

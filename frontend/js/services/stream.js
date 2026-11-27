@@ -4,13 +4,21 @@
  * сессионным кулдауном и управляемой частотой открытий новых треков.
  */
 
-import { state, updateState, onStateChange } from './state.js';
-import { fetchStreamNext, fetchStreamCapability, fetchAnalyticsStatus, startAnalytics, sendReaction } from './api.js';
-import { getApiBase } from './config.js';
-import { playTrack, togglePlay } from './player.js';
-import { icon } from './icons.js';
-import { toggleLikeAction, toggleDislikeAction } from './ui/reactions.js';
-import { showToast, escapeHtml } from './ui/toast.js';
+import { state, updateState, onStateChange } from '../core/state.js';
+import { fetchStreamNext, fetchStreamCapability, fetchAnalyticsStatus, startAnalytics, sendReaction } from '../api.js';
+import { getApiBase } from '../config.js';
+import { playTrack, togglePlay } from '../player.js';
+import { icon } from '../core/icons.js';
+
+function notifyToast(message, toastIcon) {
+  window.dispatchEvent(new CustomEvent('app:toast', { detail: { message, icon: toastIcon } }));
+}
+
+function escapeHtml(text) {
+  const div = document.createElement('div');
+  div.textContent = text == null ? '' : String(text);
+  return div.innerHTML;
+}
 
 let isLoadingStreamTrack = false;
 let analyticsPollingTimer = null;
@@ -100,16 +108,22 @@ export function initStream() {
     btnLike.addEventListener('click', (e) => {
       e.stopPropagation();
       if (!state.currentTrack) return;
-      toggleLikeAction(state.currentTrack.id);
+      window.dispatchEvent(new CustomEvent('track:toggle-like', {
+        detail: { trackId: state.currentTrack.id }
+      }));
     });
   }
 
   if (btnDislike) {
-    btnDislike.addEventListener('click', async (e) => {
+    btnDislike.addEventListener('click', (e) => {
       e.stopPropagation();
       if (!state.currentTrack) return;
-      await toggleDislikeAction(state.currentTrack.id);
-      loadNextStreamTrack();
+      window.dispatchEvent(new CustomEvent('track:toggle-dislike', {
+        detail: {
+          trackId: state.currentTrack.id,
+          onDone: () => loadNextStreamTrack()
+        }
+      }));
     });
   }
 
@@ -182,7 +196,7 @@ export async function startStreamFromCurrentTrack(track) {
   updateStreamStatusUI();
   updateOrbUI(true);
 
-  showToast(`✨ Поток запущен на основе «${track.artist} — ${track.title}»`, 'sparkles');
+  notifyToast(`✨ Поток запущен на основе «${track.artist} — ${track.title}»`, 'sparkles');
 }
 
 /**
@@ -256,9 +270,9 @@ export async function loadNextStreamTrack() {
       playTrack(track, null, true);
     } else {
       if (discoveryRatio >= 1.0) {
-        showToast('Не удалось загрузить новые треки из интернета. Проверьте сеть или работу плагинов.', 'alert');
+        notifyToast('Не удалось загрузить новые треки из интернета. Проверьте сеть или работу плагинов.', 'alert');
       } else {
-        showToast('Нет доступных треков для Потока', 'alert');
+        notifyToast('Нет доступных треков для Потока', 'alert');
       }
     }
   } catch (err) {

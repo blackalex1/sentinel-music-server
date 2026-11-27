@@ -7,22 +7,13 @@ from sqlalchemy import func, or_, and_, desc
 from database.db import get_db
 from database.models import Playlist, PlaylistTrack, Track, User, PlayHistory, UserReaction, utc_now
 from recommendations.embeddings import deserialize_vector, cosine_similarity
-from core.security import get_current_user
+from api.deps import get_current_user
 
 router = APIRouter(prefix="/playlists", tags=["Плейлисты"])
 
 
 def _format_track_item(t: Track, position: int = 0) -> dict:
-    return {
-        "id": t.id,
-        "title": t.title,
-        "artist": t.artist,
-        "album": t.album,
-        "duration": t.duration,
-        "audio_format": t.audio_format,
-        "is_liked": bool(t.is_liked),
-        "position": position
-    }
+    return t.to_playlist_item_dict(position=position)
 
 
 class PlaylistCreateRequest(BaseModel):

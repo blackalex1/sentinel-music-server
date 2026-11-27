@@ -6,7 +6,7 @@
  * 3. «Что играло» (History / Недавно играли) с быстрым повторным запуском.
  */
 
-import { state, updateState, onStateChange } from './state.js';
+import { state, updateState, onStateChange } from './core/state.js';
 import { getApiBase } from './config.js';
 import {
   formatTime,
@@ -16,7 +16,7 @@ import {
   clearHistory,
   playHistoryTrack
 } from './player.js';
-import { icon } from './icons.js';
+import { icon } from './core/icons.js';
 
 let activeTab = 'queue'; // 'queue' | 'history'
 

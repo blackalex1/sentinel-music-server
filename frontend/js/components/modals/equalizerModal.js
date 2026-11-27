@@ -3,7 +3,7 @@
  * Предоставляет 5-полосный эквалайзер, выбор пресетов, регулировку Bass Boost и 5 режимов лимитера (как в Android).
  */
 
-import { icon } from '../../icons.js';
+import { icon } from '../../core/icons.js';
 import { EQ_FREQUENCIES, EQ_PRESETS, LIMITER_MODES } from '../../audioFx.js';
 
 export function renderEqualizerModal() {

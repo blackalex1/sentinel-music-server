@@ -2,7 +2,7 @@
  * Модуль элементов управления плеером и профилем пользователя.
  */
 
-import { state, updateState } from '../state.js';
+import { state, updateState } from '../core/state.js';
 import {
   playTrack,
   togglePlay,
@@ -18,13 +18,13 @@ import {
 } from '../player.js';
 import { sendReaction, apiLogout } from '../api.js';
 import { clearAuthToken } from '../config.js';
-import { showAuthModal } from './modals.js';
+import { showAuthModal } from './dialogs/modals.js';
 import { showToast } from './toast.js';
-import { showConfirm } from './notifications.js';
-import { icon } from '../icons.js';
+import { showConfirm } from './dialogs/notifications.js';
+import { icon } from '../core/icons.js';
 import { getMainMoodTracks, getCurrentMainMood, getCurrentLibraryMood } from './trackList.js';
 import { toggleLikeAction, toggleDislikeAction, syncTrackReactionUI } from './reactions.js';
-import { toggleEqualizerModal } from './equalizer.js';
+import { toggleEqualizerModal } from './dialogs/equalizer.js';
 import { openTrackVersionModal } from './trackVersions.js';
 
 export function setupPlayerControls() {

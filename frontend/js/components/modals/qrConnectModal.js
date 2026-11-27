@@ -2,7 +2,7 @@
  * Модуль модального окна сопряжения мобильного приложения через QR-код.
  */
 
-import { icon } from '../../icons.js';
+import { icon } from '../../core/icons.js';
 
 export function renderQrConnectModal() {
   return `

@@ -12,7 +12,7 @@ def test_remote_manager_devices_tracking():
         device_type="player",
         user_id=user_id
     )
-    remote_manager._connections[user_id]["dev_pc_1"] = dev1
+    remote_manager.register_device(dev1)
 
     devices = remote_manager.get_user_devices(user_id)
     assert len(devices) == 1
@@ -22,15 +22,13 @@ def test_remote_manager_devices_tracking():
     assert devices[0]["is_playing"] is False
 
     # Обновление состояния
-    dev1.state["is_playing"] = True
-    dev1.state["position_ms"] = 15000
+    dev1.apply_state_update({"is_playing": True, "position_ms": 15000})
     devices2 = remote_manager.get_user_devices(user_id)
     assert devices2[0]["is_playing"] is True
     assert devices2[0]["position_ms"] == 15000
 
     # Очистка
-    if user_id in remote_manager._connections:
-        del remote_manager._connections[user_id]
+    remote_manager.clear_user_data(user_id)
 
 
 def test_remote_status_endpoint(client, auth_headers):
@@ -55,7 +53,7 @@ def test_remote_status_with_device_id_filtering(client, auth_user_and_token):
         device_type="hybrid",
         user_id=user.id
     )
-    remote_manager._connections[user.id]["phone_abc_123"] = phone
+    remote_manager.register_device(phone)
 
     try:
         # Запрос с указанием своего device_id
@@ -69,8 +67,7 @@ def test_remote_status_with_device_id_filtering(client, auth_user_and_token):
         if data["pc_device"]:
             assert data["pc_device"]["id"] != "phone_abc_123"
     finally:
-        if user.id in remote_manager._connections and "phone_abc_123" in remote_manager._connections[user.id]:
-            del remote_manager._connections[user.id]["phone_abc_123"]
+        remote_manager.clear_user_data(user.id)
 
 
 def test_remote_devices_endpoint(client, auth_headers):
@@ -110,7 +107,7 @@ def test_remote_command_routing_and_cross_user_defense(client, db_session):
         device_type="player",
         user_id=u2.id
     )
-    remote_manager._connections[u2.id]["dev_victim_pc"] = dev2
+    remote_manager.register_device(dev2)
 
     # Попытка пользователя u1 отправить команду устройству пользователя u2
     res = client.post(
@@ -122,8 +119,7 @@ def test_remote_command_routing_and_cross_user_defense(client, db_session):
     assert res.status_code == 404
 
     # Очистка
-    if u2.id in remote_manager._connections:
-        del remote_manager._connections[u2.id]
+    remote_manager.clear_user_data(u2.id)
 
 
 def test_remote_playback_session_handoff(client, db_session):
@@ -141,14 +137,14 @@ def test_remote_playback_session_handoff(client, db_session):
     db_session.commit()
 
     # Имитируем сохранение сессии сервером
-    remote_manager._last_playback_session[u.id] = {
+    remote_manager.set_last_playback_session(u.id, {
         "current_track": {"id": 101, "title": "Handoff Track", "artist": "Handoff Artist"},
         "position_ms": 42000,
         "duration_ms": 180000,
         "queue": [],
         "device_name": "Смартфон",
         "saved_at": 1729000000.0
-    }
+    })
 
     res = client.get("/api/remote/status", headers={"Authorization": f"Bearer {tok}"})
     assert res.status_code == 200
@@ -159,8 +155,7 @@ def test_remote_playback_session_handoff(client, db_session):
     assert session["device_name"] == "Смартфон"
 
     # Очистка
-    if u.id in remote_manager._last_playback_session:
-        del remote_manager._last_playback_session[u.id]
+    remote_manager.clear_user_data(u.id)
 
 
 def test_remote_websocket_lifecycle(client, auth_user_and_token):

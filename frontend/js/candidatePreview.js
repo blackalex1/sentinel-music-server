@@ -9,8 +9,8 @@
  */
 
 import { API_BASE, getServerHost, getAuthToken } from './config.js';
-import { icon } from './icons.js';
-import { state } from './state.js';
+import { icon } from './core/icons.js';
+import { state } from './core/state.js';
 import { playTrack, togglePlay, pauseTrack, resumeTrack } from './player.js';
 
 let currentPreviewCandidateId = null;

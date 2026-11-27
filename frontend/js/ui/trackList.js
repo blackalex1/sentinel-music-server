@@ -2,15 +2,14 @@
  * Модуль отрисовки списков треков, бесконечной подгрузки (Infinite Scroll) и эквалайзеров строк.
  */
 
-import { state, updateState } from '../state.js';
+import { state, updateState } from '../core/state.js';
 import { fetchTracks, fetchTracksCount, fetchRecentTracks, sendReaction } from '../api.js';
 import { playTrack, formatTime, playShuffleTracks } from '../player.js';
 import { getApiBase } from '../config.js';
 import { showToast, escapeHtml } from './toast.js';
-import { openTrackContextMenu } from './contextMenu.js';
-import { updatePlayerReactionsUI } from './playerControls.js';
+import { openTrackContextMenu } from './dialogs/contextMenu.js';
 import { toggleLikeAction } from './reactions.js';
-import { icon } from '../icons.js';
+import { icon } from '../core/icons.js';
 
 const PAGE_SIZE = 50;
 let libraryOffset = 0;
@@ -713,6 +712,34 @@ window.addEventListener('track:removed-from-playlist', (e) => {
 
 window.addEventListener('library:reload', () => {
   loadLibraryTracks();
+});
+
+window.addEventListener('view:changed', (e) => {
+  const { viewName, shouldReload } = e.detail || {};
+  disconnectTracksScrollObserver();
+  disconnectMainTracksScrollObserver();
+
+  if (viewName === 'tracks' && shouldReload) {
+    const searchInput = document.getElementById('searchInput');
+    const searchClear = document.getElementById('searchClear');
+    if (searchInput && searchInput.value) {
+      searchInput.value = '';
+    }
+    if (searchClear) {
+      searchClear.style.display = 'none';
+    }
+    if (state.searchQuery) {
+      updateState('searchQuery', '');
+      window.dispatchEvent(new CustomEvent('search:cleared'));
+    }
+
+    const titleEl = document.getElementById('tracksViewTitle');
+    if (titleEl) titleEl.textContent = 'Коллекция треков';
+    updateState('activePlaylist', null);
+    loadLibraryTracks();
+  } else if (viewName === 'main' && shouldReload) {
+    loadRecentTracks();
+  }
 });
 
 

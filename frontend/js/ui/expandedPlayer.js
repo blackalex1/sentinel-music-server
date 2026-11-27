@@ -4,7 +4,7 @@
  * при клике на миниатюру альбома в левом нижнем углу интерфейса.
  */
 
-import { state, updateState, onStateChange } from '../state.js';
+import { state, updateState, onStateChange } from '../core/state.js';
 import { getApiBase } from '../config.js';
 import {
   togglePlay,
@@ -19,12 +19,12 @@ import {
   toggleLoudnessNormalization
 } from '../player.js';
 import { sendReaction } from '../api.js';
-import { icon } from '../icons.js';
+import { icon } from '../core/icons.js';
 import { showToast } from './toast.js';
 import { toggleLyricsOverlay } from '../lyrics.js';
 import { toggleQueueDrawer } from '../queue.js';
 import { toggleLikeAction, toggleDislikeAction, syncTrackReactionUI } from './reactions.js';
-import { toggleEqualizerModal } from './equalizer.js';
+import { toggleEqualizerModal } from './dialogs/equalizer.js';
 import { openTrackVersionModal } from './trackVersions.js';
 
 let isExpandedOpen = false;

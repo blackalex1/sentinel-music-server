@@ -2,13 +2,13 @@
  * Модуль управления и отображения плейлистов (Сетка, сайдбар, просмотр треков плейлиста).
  */
 
-import { state, updateState } from '../state.js';
+import { state, updateState } from '../core/state.js';
 import { fetchPlaylists, fetchPlaylistDetails } from '../api.js';
 import { playTrack } from '../player.js';
 import { showToast, escapeHtml } from './toast.js';
 import { disconnectTracksScrollObserver, setHasMoreLibraryTracks, renderTracksTable } from './trackList.js';
 import { switchView } from './navigation.js';
-import { icon } from '../icons.js';
+import { icon } from '../core/icons.js';
 
 export async function loadPlaylistsData() {
   const playlists = await fetchPlaylists();
@@ -155,6 +155,14 @@ export function initPlaylistsUI() {
 
   window.addEventListener('playlists:reload', () => {
     loadPlaylistsData();
+  });
+
+  window.addEventListener('view:changed', (e) => {
+    const { viewName, shouldReload } = e.detail || {};
+    if (viewName === 'playlists' && shouldReload) {
+      closePlaylistDetails();
+      loadPlaylistsData();
+    }
   });
 
   window.addEventListener('track:removed-from-playlist', (e) => {

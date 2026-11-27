@@ -225,7 +225,7 @@ def test_stream_capability_and_preview_fallback(client, auth_headers, db_session
     monkeypatch.setattr(plugin_manager, "has_ingestion_plugins", lambda: False)
 
     # Заполняем кэш сетевых кандидатов с отрицательными ID
-    discovery_engine._cache_candidates = [
+    discovery_engine.set_cached_candidates([
         {
             "id": -1001,
             "title": "Network Demo Track",
@@ -236,7 +236,7 @@ def test_stream_capability_and_preview_fallback(client, auth_headers, db_session
             "is_discovery": True,
             "discovery_reason": "Top Hits"
         }
-    ]
+    ])
 
     cand = discovery_engine.get_discovery_candidate(db_session, allow_preview_fallback=True)
     assert cand is not None
@@ -269,7 +269,7 @@ def test_vibe_engine_100_percent_discovery_never_returns_local_tracks(db_session
     engine = VibeEngine(db_session)
 
     # 1. При наличии сетевого кандидата — возвращается сетевой кандидат
-    discovery_engine._cache_candidates = [
+    discovery_engine.set_cached_candidates([
         {
             "id": -2001,
             "title": "Internet Fresh Hit",
@@ -280,7 +280,7 @@ def test_vibe_engine_100_percent_discovery_never_returns_local_tracks(db_session
             "is_discovery": True,
             "discovery_reason": "Fresh from web"
         }
-    ]
+    ])
 
     track_100 = engine.get_next_vibe_track(discovery_ratio=1.0)
     assert track_100 is not None
@@ -288,7 +288,7 @@ def test_vibe_engine_100_percent_discovery_never_returns_local_tracks(db_session
     assert track_100["artist"] == "Internet Artist"
 
     # 2. Если сетевых треков нет (пустой кэш и сеть не вернула) — возвращает None, а НЕ локальную медиатеку!
-    discovery_engine._cache_candidates = []
+    discovery_engine.set_cached_candidates([])
     monkeypatch.setattr(discovery_engine, "_fetch_candidates_from_network", lambda seeds, db: [])
 
     track_empty = engine.get_next_vibe_track(discovery_ratio=1.0)
@@ -304,7 +304,7 @@ def test_stream_api_100_percent_discovery_status(client, auth_headers, db_sessio
     """Проверяет корректное сообщение об ошибке в API при недоступности сети на 100% новизне."""
     from recommendations.discovery import discovery_engine
 
-    discovery_engine._cache_candidates = []
+    discovery_engine.set_cached_candidates([])
     monkeypatch.setattr(discovery_engine, "_fetch_candidates_from_network", lambda seeds, db: [])
 
     res = client.get("/api/stream/next?discovery_ratio=1.0", headers=auth_headers)

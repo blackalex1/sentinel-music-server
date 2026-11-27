@@ -7,15 +7,17 @@ Sentinel Connect — Модуль удаленного управления во
 import time
 import asyncio
 import logging
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Callable
 from collections import defaultdict
 from pydantic import BaseModel
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from core.config import settings
+from core.security import decrypt_encrypted_token
 from database.db import get_db, SessionLocal
 from database.models import User, SessionToken, UserDevice, Track, UserReaction, utc_now
-from core.security import get_current_user, decrypt_encrypted_token
+from api.deps import get_current_user
 
 logger = logging.getLogger("sentinel.remote")
 
@@ -32,14 +34,14 @@ class ConnectedDevice:
         device_type: str,
         user_id: int
     ):
-        self.websocket = websocket
+        self._websocket = websocket
         self.device_id = device_id
         self.name = name
         self.device_type = device_type  # "player", "remote", "hybrid"
         self.user_id = user_id
         self.connected_at = time.time()
-        self.last_seen = time.time()
-        self.state: Dict[str, Any] = {
+        self._last_seen = time.time()
+        self._state: Dict[str, Any] = {
             "is_playing": False,
             "current_track": None,
             "position_ms": 0,
@@ -53,15 +55,109 @@ class ConnectedDevice:
             "limiter": None,
         }
 
+    def is_same_socket(self, websocket: WebSocket) -> bool:
+        return self._websocket == websocket
+
+    async def send_json(self, data: Dict[str, Any]) -> bool:
+        try:
+            await self._websocket.send_json(data)
+            return True
+        except Exception as e:
+            logger.debug(f"[Remote] Ошибка отправки в сокет: {e}")
+            return False
+
+    async def close_socket(self, code: int = status.WS_1000_NORMAL_CLOSURE) -> None:
+        try:
+            await self._websocket.close(code=code)
+        except Exception:
+            pass
+
+    def get_playback_snapshot(self) -> Optional[Dict[str, Any]]:
+        cur_track = self._state.get("current_track")
+        if not cur_track:
+            return None
+        return {
+            "current_track": cur_track,
+            "position_ms": self._state.get("position_ms", 0),
+            "duration_ms": self._state.get("duration_ms", 0),
+            "queue": self._state.get("queue", []),
+            "device_name": self.name,
+            "saved_at": time.time(),
+        }
+
+    def get_party_seed(self) -> tuple[Optional[Any], bool, int]:
+        return (
+            self._state.get("current_track"),
+            bool(self._state.get("is_playing", False)),
+            int(self._state.get("position_ms", 0)),
+        )
+
+    def update_track_reaction(self, track_id: int, is_liked: bool, is_disliked: bool) -> bool:
+        updated = False
+        cur_t = self._state.get("current_track")
+        if isinstance(cur_t, dict) and cur_t.get("id") == track_id:
+            cur_t["is_liked"] = is_liked
+            cur_t["is_disliked"] = is_disliked
+            updated = True
+
+        queue = self._state.get("queue")
+        if isinstance(queue, list):
+            for item in queue:
+                if isinstance(item, dict) and item.get("id") == track_id:
+                    item["is_liked"] = is_liked
+                    item["is_disliked"] = is_disliked
+        return updated
+
+    def apply_state_update(
+        self,
+        new_state: Dict[str, Any],
+        enrich_fn: Optional[Callable[[Dict[str, Any], int], None]] = None
+    ) -> None:
+        self._last_seen = time.time()
+        for k, v in new_state.items():
+            if k in self._state:
+                self._state[k] = v
+
+        cur_t = self._state.get("current_track")
+        if isinstance(cur_t, dict):
+            if not cur_t.get("audio_format"):
+                cur_t["audio_format"] = cur_t.get("format") or "mp3"
+            raw_id = cur_t.get("id")
+            if raw_id is not None:
+                try:
+                    tid = int(raw_id)
+                except (ValueError, TypeError):
+                    tid = None
+                if tid and tid > 0 and enrich_fn:
+                    enrich_fn(cur_t, tid)
+                else:
+                    cur_t.setdefault("is_liked", False)
+                    cur_t.setdefault("is_disliked", False)
+
+        queue = self._state.get("queue")
+        if isinstance(queue, list):
+            for q_t in queue:
+                if isinstance(q_t, dict):
+                    if not q_t.get("audio_format"):
+                        q_t["audio_format"] = q_t.get("format") or "mp3"
+                    raw_qid = q_t.get("id")
+                    if raw_qid is not None:
+                        try:
+                            qid = int(raw_qid)
+                        except (ValueError, TypeError):
+                            qid = None
+                        if qid and qid > 0 and ("is_liked" not in q_t or q_t["is_liked"] is None) and enrich_fn:
+                            enrich_fn(q_t, qid)
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "id": self.device_id,
             "name": self.name,
             "type": self.device_type,
             "connected_at": self.connected_at,
-            "last_seen": self.last_seen,
+            "last_seen": self._last_seen,
             "can_play": self.device_type in ("player", "hybrid"),
-            **self.state
+            **self._state
         }
 
 
@@ -79,16 +175,13 @@ class RemoteConnectionManager:
             # Если уже было устройство с таким же device_id (например, переподключение вкладки) — закрываем старый сокет
             existing = self._connections[device.user_id].get(device.device_id)
             if existing:
-                try:
-                    await existing.websocket.close(code=status.WS_1000_NORMAL_CLOSURE)
-                except Exception:
-                    pass
+                await existing.close_socket(code=status.WS_1000_NORMAL_CLOSURE)
             self._connections[device.user_id][device.device_id] = device
 
         logger.info(f"[Remote] Устройство подключено: {device.name} ({device.device_id}) для пользователя {device.user_id}")
 
         # Отправляем вновь подключенному устройству список всех устройств и его подтверждение
-        await self._send_json_safe(device.websocket, {
+        await device.send_json({
             "type": "welcome",
             "device_id": device.device_id,
             "devices": self.get_user_devices(device.user_id)
@@ -104,18 +197,12 @@ class RemoteConnectionManager:
                 dev = user_devs[device_id]
                 # Защита от race condition: если устройство уже переподключилось с новым сокетом,
                 # закрытие старого соединения не должно сбрасывать активное новое.
-                if websocket is not None and dev.websocket != websocket:
+                if websocket is not None and not dev.is_same_socket(websocket):
                     return
 
-                if dev.state.get("current_track"):
-                    self._last_playback_session[user_id] = {
-                        "current_track": dev.state.get("current_track"),
-                        "position_ms": dev.state.get("position_ms", 0),
-                        "duration_ms": dev.state.get("duration_ms", 0),
-                        "queue": dev.state.get("queue", []),
-                        "device_name": dev.name,
-                        "saved_at": time.time()
-                    }
+                snapshot = dev.get_playback_snapshot()
+                if snapshot:
+                    self._last_playback_session[user_id] = snapshot
                 del user_devs[device_id]
                 if not user_devs:
                     del self._connections[user_id]
@@ -125,6 +212,30 @@ class RemoteConnectionManager:
         await self.broadcast_devices(user_id)
         # Выход из активной сессии совместного воспроизведения Party Mode
         await self.leave_party(user_id, device_id)
+
+    async def disconnect_user(self, user_id: int):
+        """Принудительно отключает все активные устройства и очищает сессии пользователя."""
+        async with self._lock:
+            devs = list(self._connections.pop(user_id, {}).values())
+            self._last_playback_session.pop(user_id, None)
+            self._party_sessions.pop(user_id, None)
+
+        for dev in devs:
+            await dev.close_socket(code=1008)
+
+    def register_device(self, device: ConnectedDevice) -> None:
+        """Регистрирует устройство в пуле активных подключений без отправки WebSocket-сообщений."""
+        self._connections[device.user_id][device.device_id] = device
+
+    def set_last_playback_session(self, user_id: int, session: Dict[str, Any]) -> None:
+        """Сохраняет последнюю сессию воспроизведения пользователя."""
+        self._last_playback_session[user_id] = session
+
+    def clear_user_data(self, user_id: int) -> None:
+        """Очищает подключения и кэш сессии пользователя (без закрытия сокетов)."""
+        self._connections.pop(user_id, None)
+        self._last_playback_session.pop(user_id, None)
+        self._party_sessions.pop(user_id, None)
 
     def get_party_info(self, user_id: int) -> Optional[Dict[str, Any]]:
         party = self._party_sessions.get(user_id)
@@ -165,9 +276,7 @@ class RemoteConnectionManager:
     async def create_party(self, user_id: int, host_device_id: str, name: Optional[str] = None) -> Dict[str, Any]:
         user_devs = self._connections.get(user_id, {})
         host = user_devs.get(host_device_id)
-        cur_track = host.state.get("current_track") if host else None
-        is_playing = bool(host.state.get("is_playing", False)) if host else False
-        pos_ms = int(host.state.get("position_ms", 0)) if host else 0
+        cur_track, is_playing, pos_ms = host.get_party_seed() if host else (None, False, 0)
 
         party_id = f"party_{user_id}_{int(time.time())}"
         party = {
@@ -222,7 +331,7 @@ class RemoteConnectionManager:
             if party:
                 user_devs = self._connections.get(user_id, {})
                 tasks = [
-                    self._send_json_safe(user_devs[did].websocket, msg)
+                    user_devs[did].send_json(msg)
                     for did in party["members"] if did in user_devs
                 ]
                 if tasks:
@@ -265,18 +374,8 @@ class RemoteConnectionManager:
         user_devs = self._connections.get(user_id, {})
         updated = False
         for dev in user_devs.values():
-            cur_t = dev.state.get("current_track")
-            if isinstance(cur_t, dict) and cur_t.get("id") == track_id:
-                cur_t["is_liked"] = is_liked
-                cur_t["is_disliked"] = is_disliked
+            if dev.update_track_reaction(track_id, is_liked, is_disliked):
                 updated = True
-
-            queue = dev.state.get("queue")
-            if isinstance(queue, list):
-                for item in queue:
-                    if isinstance(item, dict) and item.get("id") == track_id:
-                        item["is_liked"] = is_liked
-                        item["is_disliked"] = is_disliked
 
         if updated:
             for dev in list(user_devs.values()):
@@ -294,53 +393,11 @@ class RemoteConnectionManager:
         if not device:
             return
 
-        device.last_seen = time.time()
-        for k, v in new_state.items():
-            if k in device.state:
-                device.state[k] = v
+        device.apply_state_update(new_state, enrich_fn=self._enrich_track_reactions)
 
-        # Normalize audio_format and enrich reactions so mobile and desktop clients show likes correctly
-        if isinstance(device.state.get("current_track"), dict):
-            cur_t = device.state["current_track"]
-            if not cur_t.get("audio_format"):
-                cur_t["audio_format"] = cur_t.get("format") or "mp3"
-
-            raw_id = cur_t.get("id")
-            if raw_id is not None:
-                try:
-                    tid = int(raw_id)
-                except (ValueError, TypeError):
-                    tid = None
-
-                if tid and tid > 0:
-                    self._enrich_track_reactions(cur_t, tid)
-                else:
-                    cur_t.setdefault("is_liked", False)
-                    cur_t.setdefault("is_disliked", False)
-
-        if isinstance(device.state.get("queue"), list):
-            for q_t in device.state["queue"]:
-                if isinstance(q_t, dict):
-                    if not q_t.get("audio_format"):
-                        q_t["audio_format"] = q_t.get("format") or "mp3"
-                    raw_qid = q_t.get("id")
-                    if raw_qid is not None:
-                        try:
-                            qid = int(raw_qid)
-                        except (ValueError, TypeError):
-                            qid = None
-                        if qid and qid > 0 and ("is_liked" not in q_t or q_t["is_liked"] is None):
-                            self._enrich_track_reactions(q_t, qid)
-
-        if device.state.get("current_track"):
-            self._last_playback_session[user_id] = {
-                "current_track": device.state.get("current_track"),
-                "position_ms": device.state.get("position_ms", 0),
-                "duration_ms": device.state.get("duration_ms", 0),
-                "queue": device.state.get("queue", []),
-                "device_name": device.name,
-                "saved_at": time.time()
-            }
+        snapshot = device.get_playback_snapshot()
+        if snapshot:
+            self._last_playback_session[user_id] = snapshot
 
         # Синхронизация Party Mode, если данное устройство является хостом группы
         party = self._party_sessions.get(user_id)
@@ -407,7 +464,7 @@ class RemoteConnectionManager:
             "command": cmd_upper,
             "payload": payload or {}
         }
-        return await self._send_json_safe(target.websocket, msg)
+        return await target.send_json(msg)
 
     async def _broadcast_to_user(self, user_id: int, message: Dict[str, Any], exclude_device_id: Optional[str] = None):
         user_devs = [
@@ -416,16 +473,8 @@ class RemoteConnectionManager:
         ]
         if not user_devs:
             return
-        tasks = [self._send_json_safe(dev.websocket, message) for dev in user_devs]
+        tasks = [dev.send_json(message) for dev in user_devs]
         await asyncio.gather(*tasks, return_exceptions=True)
-
-    async def _send_json_safe(self, ws: WebSocket, data: Dict[str, Any]) -> bool:
-        try:
-            await ws.send_json(data)
-            return True
-        except Exception as e:
-            logger.debug(f"[Remote] Ошибка отправки в сокет: {e}")
-            return False
 
 
 # Глобальный инстанс менеджера удаленных подключений
@@ -638,7 +687,7 @@ async def remote_websocket_endpoint(
     origin = websocket.headers.get("origin")
     if origin:
         import re
-        from main import cors_origins
+        cors_origins = settings.get_cors_origins()
         # Разрешаем локальные IP (включая 100.x Tailscale), localhost, tauri://, *.localhost, а также проверенные CORS-источники
         is_allowed = (origin in cors_origins) or bool(
             re.match(r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|100\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|([a-z0-9-]+\.)?localhost)(:\d+)?|(tauri|https?)://([a-z0-9-]+\.)*localhost(:\d+)?)$", origin)

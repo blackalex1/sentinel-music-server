@@ -9,9 +9,9 @@
  * - Глобальное состояние state.currentTrack, state.tracks, state.queue, state.history
  */
 
-import { state } from '../state.js';
+import { state } from '../core/state.js';
 import { sendReaction } from '../api.js';
-import { icon } from '../icons.js';
+import { icon } from '../core/icons.js';
 import { showToast } from './toast.js';
 
 /**
@@ -193,4 +193,31 @@ export async function toggleDislikeAction(trackId) {
     console.error('Ошибка отправки реакции дизлайка:', err);
   }
   return null;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('player:reaction-sync', (e) => {
+    const { trackId, isLiked, isDisliked } = e.detail || {};
+    syncTrackReactionUI(trackId, isLiked, isDisliked);
+  });
+
+  window.addEventListener('remote:execute-command', (e) => {
+    const { command, payload } = e.detail || {};
+    if (command === 'SET_REACTION' && payload && payload.track_id !== undefined) {
+      syncTrackReactionUI(Number(payload.track_id), Boolean(payload.is_liked), Boolean(payload.is_disliked));
+    }
+  });
+
+  window.addEventListener('track:toggle-like', (e) => {
+    const trackId = e.detail?.trackId;
+    if (trackId !== undefined) toggleLikeAction(trackId);
+  });
+
+  window.addEventListener('track:toggle-dislike', async (e) => {
+    const { trackId, onDone } = e.detail || {};
+    if (trackId !== undefined) {
+      await toggleDislikeAction(trackId);
+      if (typeof onDone === 'function') onDone();
+    }
+  });
 }

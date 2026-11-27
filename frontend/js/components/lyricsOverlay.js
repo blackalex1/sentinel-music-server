@@ -3,7 +3,7 @@
  * Отображает синхронизированный текст поверх текущего экрана с динамической обложкой на фоне.
  */
 
-import { icon } from '../icons.js';
+import { icon } from '../core/icons.js';
 
 export function renderLyricsOverlay() {
   return `

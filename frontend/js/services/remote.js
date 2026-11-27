@@ -6,29 +6,9 @@
  * - Двустороннюю синхронизацию состояний плееров через WebSocket / REST.
  */
 
-import { state, updateState } from './state.js';
-import { getApiBase, getAuthToken, isTauri } from './config.js';
-import {
-  playTrack,
-  togglePlay,
-  nextTrack,
-  prevTrack,
-  seekTime,
-  setVolume,
-  toggleShuffle,
-  setShuffle,
-  toggleRepeat,
-  setRepeatMode,
-  toggleMute,
-  toggleLoudnessNormalization,
-  updatePlayButtonsUI,
-  updateTrackInfoUI,
-  updateTimelineUI,
-  savePlaybackSession
-} from './player.js';
-import { syncTrackReactionUI } from './ui/reactions.js';
-import { audioFx } from './audioFx.js';
-import { syncEqualizerUI } from './ui/equalizer.js';
+import { state, updateState } from '../core/state.js';
+import { getApiBase, getAuthToken, isTauri } from '../config.js';
+import { audioFx } from '../audioFx.js';
 
 let ws = null;
 let reconnectTimer = null;
@@ -207,12 +187,18 @@ export function syncRemoteStateToPlayerUI(dev) {
   if (!dev) return;
 
   if (dev.current_track) {
+    if (state.currentTrack && state.currentTrack.id !== dev.current_track.id) {
+      const currentHist = Array.isArray(state.history) ? state.history : [];
+      if (currentHist.length === 0 || currentHist[0].id !== state.currentTrack.id) {
+        if (!state.currentTrack.is_preview && !state.currentTrack.is_candidate) {
+          updateState('history', [state.currentTrack, ...currentHist].slice(0, 50));
+        }
+      }
+    }
     updateState('currentTrack', dev.current_track);
-    updateTrackInfoUI(dev.current_track);
   }
   if (typeof dev.is_playing === 'boolean') {
     updateState('isPlaying', dev.is_playing);
-    updatePlayButtonsUI(dev.is_playing);
   }
   if (typeof dev.position_ms === 'number') {
     updateState('currentTime', dev.position_ms / 1000.0);
@@ -220,7 +206,6 @@ export function syncRemoteStateToPlayerUI(dev) {
   if (typeof dev.duration_ms === 'number' && dev.duration_ms > 0) {
     updateState('duration', dev.duration_ms / 1000.0);
   }
-  updateTimelineUI();
 
   if (typeof dev.is_shuffle === 'boolean') {
     updateState('isShuffle', dev.is_shuffle);
@@ -233,8 +218,11 @@ export function syncRemoteStateToPlayerUI(dev) {
     if (btnRepeat) btnRepeat.classList.toggle('active', dev.repeat_mode !== 'off');
   }
 
-  // Обновляем плашку и индикаторы
+  // Обновляем плашку и индикаторы и уведомляем слой плеера
   updateDeviceIndicatorsUI();
+  window.dispatchEvent(new CustomEvent('remote:state-synced', {
+    detail: { device: dev, trackChanged: Boolean(dev.current_track) }
+  }));
 }
 
 /**
@@ -421,187 +409,20 @@ function handleIncomingMessage(msg) {
 }
 
 function executeRemoteCommand(command, payload = {}, fromDeviceId = '') {
-  const audio = document.getElementById('audioElement');
   console.log('[Sentinel Connect] Получена удаленная команда:', command, payload);
 
   let toastText = null;
   isApplyingRemoteState = true;
 
   try {
-    switch (command) {
-      case 'PLAY': {
-        const hasValidSource = audio && audio.src && audio.src !== window.location.href && !audio.src.endsWith('/null');
-        if (!hasValidSource) {
-          if (state.currentTrack) {
-            playTrack(state.currentTrack, state.queue, false, true, state.currentTime || 0);
-          } else if (state.tracks && state.tracks.length > 0) {
-            playTrack(state.tracks[0], state.tracks, false, true, 0);
-          }
-        } else if (audio.paused) {
-          audio.play().catch(e => {
-            console.warn('[Sentinel Connect] Ошибка запуска аудио:', e);
-            if (state.currentTrack) {
-              playTrack(state.currentTrack, state.queue, false, true, state.currentTime || 0);
-            }
-          });
-        }
-        updateState('isPlaying', true);
-        updatePlayButtonsUI(true);
-        toastText = 'Воспроизведение запущено удаленно';
-        break;
+    window.dispatchEvent(new CustomEvent('remote:execute-command', {
+      detail: {
+        command,
+        payload,
+        fromDeviceId,
+        setToast: (msg) => { toastText = msg; }
       }
-
-      case 'PAUSE': {
-        if (audio && !audio.paused) {
-          audio.pause();
-        }
-        updateState('isPlaying', false);
-        updatePlayButtonsUI(false);
-        toastText = 'Пауза (удаленно)';
-        break;
-      }
-
-      case 'TOGGLE_PLAY': {
-        if (audio && !audio.paused) {
-          audio.pause();
-          updateState('isPlaying', false);
-          updatePlayButtonsUI(false);
-          toastText = 'Пауза (удаленно)';
-        } else {
-          const hasValidSource = audio && audio.src && audio.src !== window.location.href && !audio.src.endsWith('/null');
-          if (!hasValidSource) {
-            if (state.currentTrack) {
-              playTrack(state.currentTrack, state.queue, false, true, state.currentTime || 0);
-            } else if (state.tracks && state.tracks.length > 0) {
-              playTrack(state.tracks[0], state.tracks, false, true, 0);
-            }
-          } else {
-            audio.play().catch(e => {
-              console.warn('[Sentinel Connect] Ошибка запуска аудио при toggle:', e);
-              if (state.currentTrack) {
-                playTrack(state.currentTrack, state.queue, false, true, state.currentTime || 0);
-              }
-            });
-          }
-          updateState('isPlaying', true);
-          updatePlayButtonsUI(true);
-          toastText = 'Воспроизведение запущено удаленно';
-        }
-        break;
-      }
-
-      case 'NEXT': {
-        nextTrack();
-        toastText = 'Следующий трек (удаленно)';
-        break;
-      }
-
-      case 'PREV': {
-        prevTrack();
-        toastText = 'Предыдущий трек (удаленно)';
-        break;
-      }
-
-      case 'SEEK': {
-        const posSec = (payload.position_seconds !== undefined)
-          ? Number(payload.position_seconds)
-          : ((payload.position_ms !== undefined) ? Number(payload.position_ms) / 1000.0 : 0);
-        seekTime(posSec);
-        break;
-      }
-
-      case 'SET_VOLUME': {
-        if (payload.volume !== undefined) {
-          setVolume(Number(payload.volume));
-        }
-        break;
-      }
-
-      case 'MUTE': {
-        toggleMute();
-        break;
-      }
-
-      case 'PREPARE_TRACK':
-      case 'TRANSFER_PLAYBACK':
-      case 'PLAY_TRACK': {
-        if (payload.track) {
-          const track = { ...payload.track };
-          const cid = payload.candidate_id || payload.candidateId;
-          if (cid && !track.candidate_id && !track.candidateId) track.candidate_id = cid;
-          const isPrev = payload.is_preview ?? payload.isPreview;
-          if (isPrev !== undefined && track.is_preview === undefined && track.isPreview === undefined) track.is_preview = isPrev;
-          const cov = payload.cover_url || payload.coverUrl;
-          if (cov && !track.cover_url && !track.coverUrl) track.cover_url = cov;
-
-          const isTransfer = (command === 'PREPARE_TRACK' || command === 'TRANSFER_PLAYBACK');
-          const autoPlay = payload.auto_play !== undefined 
-            ? Boolean(payload.auto_play) 
-            : !isTransfer;
-          const posSec = (payload.position_seconds !== undefined)
-            ? Number(payload.position_seconds)
-            : ((payload.position_ms !== undefined) ? Number(payload.position_ms) / 1000.0 : 0);
-
-          playTrack(track, payload.queue || null, false, autoPlay, posSec);
-          toastText = autoPlay
-            ? `Удаленный запуск: ${track.artist || ''} - ${track.title || ''}`
-            : `Передано на ПК: ${track.artist || ''} - ${track.title || ''}`;
-        }
-        break;
-      }
-
-      case 'SHUFFLE': {
-        if (payload.is_shuffle !== undefined) {
-          setShuffle(Boolean(payload.is_shuffle));
-        } else {
-          toggleShuffle();
-        }
-        break;
-      }
-
-      case 'REPEAT': {
-        if (payload.repeat_mode) {
-          setRepeatMode(payload.repeat_mode);
-        } else {
-          toggleRepeat();
-        }
-        break;
-      }
-
-      case 'SET_REACTION': {
-        if (payload.track_id !== undefined) {
-          syncTrackReactionUI(Number(payload.track_id), Boolean(payload.is_liked), Boolean(payload.is_disliked));
-        }
-        break;
-      }
-
-      case 'SET_EQUALIZER': {
-        if (payload.enabled !== undefined) audioFx.setEnabled(Boolean(payload.enabled));
-        if (payload.preset) audioFx.setPreset(payload.preset);
-        if (payload.band_index !== undefined && payload.level_db !== undefined) {
-          audioFx.setBandLevel(Number(payload.band_index), Number(payload.level_db));
-        }
-        if (Array.isArray(payload.bands)) {
-          payload.bands.forEach((lvl, idx) => audioFx.setBandLevel(idx, Number(lvl)));
-        }
-        if (payload.bass_boost !== undefined) audioFx.setBassBoost(Number(payload.bass_boost));
-        if (payload.reset) audioFx.resetToFlat();
-        try { syncEqualizerUI(); } catch (_) {}
-        break;
-      }
-
-      case 'SET_LIMITER': {
-        if (payload.mode) audioFx.setLimiterMode(payload.mode);
-        if (payload.loudness_enabled !== undefined) {
-          const targetState = Boolean(payload.loudness_enabled);
-          if (targetState !== Boolean(state.isLoudnessNormalization)) {
-            toggleLoudnessNormalization();
-          }
-        }
-        try { syncEqualizerUI(); } catch (_) {}
-        break;
-      }
-    }
+    }));
   } catch (err) {
     console.error('[Sentinel Connect] Ошибка обработки команды:', err);
   } finally {
@@ -683,6 +504,12 @@ function updateConnectIndicatorUI(online) {
 
 // Слушатели событий плеера для автоматической синхронизации
 if (typeof window !== 'undefined') {
+  window.addEventListener('remote:send-command', (e) => {
+    const { targetDeviceId, command, payload } = e.detail || {};
+    if (targetDeviceId && command) {
+      sendRemoteCommand(targetDeviceId, command, payload);
+    }
+  });
   window.addEventListener('player:state-change', () => broadcastCurrentState(true));
   window.addEventListener('player:track-change', () => broadcastCurrentState(true));
   window.addEventListener('loudness:changed', () => broadcastCurrentState(true));

@@ -1,0 +1,24 @@
+# Existing architectural debt suppressed by `deslop-please --allow`.
+# Fixing an entry here never fails CI; new issues not listed here fail.
+field-leak workspace::database::models::Track::album
+field-leak workspace::database::models::Track::artist
+field-leak workspace::database::models::Track::audio_format
+field-leak workspace::database::models::Track::bitrate
+field-leak workspace::database::models::Track::bpm
+field-leak workspace::database::models::Track::created_at
+field-leak workspace::database::models::Track::danceability
+field-leak workspace::database::models::Track::duration
+field-leak workspace::database::models::Track::embedding_json
+field-leak workspace::database::models::Track::energy
+field-leak workspace::database::models::Track::file_path
+field-leak workspace::database::models::Track::file_size
+field-leak workspace::database::models::Track::gain_db
+field-leak workspace::database::models::Track::id
+field-leak workspace::database::models::Track::is_discovery
+field-leak workspace::database::models::Track::loudness_lufs
+field-leak workspace::database::models::Track::lyrics_plain
+field-leak workspace::database::models::Track::lyrics_synced
+field-leak workspace::database::models::Track::peak_db
+field-leak workspace::database::models::Track::title
+field-leak workspace::database::models::Track::valence
+field-leak workspace::database::models::Track::year

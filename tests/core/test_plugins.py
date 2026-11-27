@@ -30,7 +30,7 @@ class MockPlugin(BasePlugin):
 async def test_plugin_lifecycle_and_hooks():
     manager = PluginManager()
     plugin = MockPlugin()
-    manager.plugins = [plugin]
+    manager.set_plugins([plugin])
 
     # Startup hook
     await manager.startup({})
@@ -131,7 +131,7 @@ async def test_candidate_preview_url_delegation():
             return "https://mock-stream.example.com/audio.mp3"
 
     manager = PluginManager()
-    manager.plugins = [PreviewPlugin()]
+    manager.set_plugins([PreviewPlugin()])
 
     cand = {"source": "test_preview", "plugin_name": "test_preview_plugin", "candidate_id": "test_1"}
     url = await manager.get_candidate_preview_url(cand)
@@ -248,7 +248,7 @@ def test_plugin_manager_whitelist_filtering(tmp_path):
     # 2. С белым списком - загружается только указанный
     pm_filtered = PluginManager(plugins_dir=str(tmp_path), allowed_plugins=["plugin_one"])
     assert pm_filtered.load_plugins() == 1
-    assert pm_filtered.plugins[0].name == "P1"
+    assert [p["name"] for p in pm_filtered.list_plugins(include_disabled=True)] == ["P1"]
 
 
 def test_plugin_manager_security_path_validation(tmp_path, monkeypatch):
@@ -268,7 +268,7 @@ def test_plugin_manager_security_path_validation(tmp_path, monkeypatch):
     pm = PluginManager(plugins_dir=str(plugins_dir))
     count = pm.load_plugins()
     assert count == 0
-    assert len(pm.plugins) == 0
+    assert len(pm.list_plugins(include_disabled=True)) == 0
 
 
 @pytest.mark.asyncio
@@ -299,7 +299,7 @@ async def test_plugin_circuit_breaker_and_candidate_ranking():
     pm = PluginManager()
     fail_p = FailingPlugin()
     work_p = WorkingPlugin()
-    pm.plugins = [fail_p, work_p]
+    pm.set_plugins([fail_p, work_p])
 
     # Имитируем 3 запроса: FailingPlugin падает 3 раза
     for _ in range(3):

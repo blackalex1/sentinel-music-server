@@ -3,7 +3,7 @@
  * Координирует работу модулей навигации, поиска, треков, плейлистов, модальных окон и плеера.
  */
 
-import { onStateChange } from './state.js';
+import { onStateChange } from './core/state.js';
 import { showToast, escapeHtml } from './ui/toast.js';
 import { setupNavigation, switchView } from './ui/navigation.js';
 import { setupSearch } from './ui/search.js';
@@ -49,21 +49,21 @@ import {
   hideDeleteTrackModal,
   openUploadTracksModal,
   hideUploadTracksModal
-} from './ui/modals.js';
+} from './ui/dialogs/modals.js';
 import {
   openTrackContextMenu,
   closeActiveContextMenu,
   initContextMenuEvents
-} from './ui/contextMenu.js';
+} from './ui/dialogs/contextMenu.js';
 import {
   openTrackVersionModal,
   setupTrackVersionFilters
 } from './ui/trackVersions.js';
 import { setupWatcherPolling } from './ui/watcher.js';
 import { initDuplicatesUI, loadDuplicates } from './ui/duplicates.js';
-import { showConfirm, showAlert, showPrompt } from './ui/notifications.js';
+import { showConfirm, showAlert, showPrompt } from './ui/dialogs/notifications.js';
 import { initExpandedPlayer, toggleExpandedPlayer } from './ui/expandedPlayer.js';
-import { setupEqualizerUI, openEqualizerModal, closeEqualizerModal, toggleEqualizerModal } from './ui/equalizer.js';
+import { setupEqualizerUI, openEqualizerModal, closeEqualizerModal, toggleEqualizerModal } from './ui/dialogs/equalizer.js';
 import { initSettingsView } from './ui/settings.js';
 
 
@@ -168,7 +168,12 @@ export function initUI() {
 
   // Глобальный слушатель всплывающих уведомлений
   window.addEventListener('app:toast', (e) => {
-    if (e.detail) showToast(e.detail);
+    if (!e.detail) return;
+    if (typeof e.detail === 'object') {
+      showToast(e.detail.message, e.detail.icon);
+    } else {
+      showToast(e.detail);
+    }
   });
 
   // Переключение настроения в Потоке: обновление треков на Главной под выбранную категорию

@@ -147,7 +147,7 @@ def client(db_session, tmp_path):
     with TestClient(app) as test_client:
         from plugin_system.manager import plugin_manager
         modified_plugins = []
-        for plugin in getattr(plugin_manager, "plugins", []):
+        for plugin in plugin_manager.iter_enabled_plugins():
             if hasattr(plugin, "cache_dir"):
                 orig_cache = getattr(plugin, "cache_dir", None)
                 test_cache = str(tmp_path / "covers_cache")

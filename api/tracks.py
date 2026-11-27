@@ -8,7 +8,8 @@ from sqlalchemy.sql import func, text
 from database.db import get_db, SessionLocal
 from database.models import Track, User, UserReaction, PlayHistory, PlaylistTrack
 from database.search_index import search_tracks
-from core.security import get_current_user, get_current_admin_user, is_safe_track_file_path
+from core.security import is_safe_track_file_path
+from api.deps import get_current_user, get_current_admin_user
 from core.config import settings
 from streaming.scanner import scan_single_file
 from recommendations.analyzer import library_analyzer

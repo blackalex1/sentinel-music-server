@@ -1,5 +1,5 @@
 import os
-from core.bootstrap import generate_secure_credentials, bootstrap_admin_user
+from database.bootstrap import generate_secure_credentials, bootstrap_admin_user
 from core.security import verify_password
 from database.models import User
 

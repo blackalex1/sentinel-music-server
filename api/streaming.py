@@ -9,7 +9,8 @@ from streaming.streamer import (
     mark_track_streaming,
     get_active_stream_path
 )
-from core.security import get_current_user, is_safe_track_file_path
+from core.security import is_safe_track_file_path
+from api.deps import get_current_user
 
 router = APIRouter(tags=["Аудиостриминг"])
 

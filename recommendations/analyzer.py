@@ -97,11 +97,7 @@ class LibraryAnalyzer:
                     "vector": [0.667, 0.5, 0.5, 0.5] + [0.0] * 12
                 }
 
-            track.bpm = features["bpm"]
-            track.energy = features["energy"]
-            track.valence = features["valence"]
-            track.danceability = features["danceability"]
-            track.embedding_json = serialize_vector(features["vector"])
+            track.apply_audio_features(features, serialize_vector(features["vector"]))
 
         # 2. Нормализация громкости ITU-R BS.1770 / EBU R128 (LUFS, Gain, True Peak)
         if track.loudness_lufs is None:
@@ -112,13 +108,13 @@ class LibraryAnalyzer:
                 print(f"[Analyzer] Ошибка замера громкости {file_path}: {le}")
 
             if loudness:
-                track.loudness_lufs = loudness["loudness_lufs"]
-                track.gain_db = loudness["gain_db"]
-                track.peak_db = loudness["peak_db"]
+                track.apply_loudness(
+                    loudness["loudness_lufs"],
+                    loudness["gain_db"],
+                    loudness["peak_db"],
+                )
             else:
-                track.loudness_lufs = -14.0
-                track.gain_db = 0.0
-                track.peak_db = -1.0
+                track.apply_loudness(-14.0, 0.0, -1.0)
 
     def _process_single_track(self, track_id: int):
         """Обрабатывает один трек с немедленной фиксацией в БД (Real-time Progress & Crash Resilience)."""

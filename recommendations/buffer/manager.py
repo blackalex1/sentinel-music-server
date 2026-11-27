@@ -3,7 +3,7 @@ import time
 import shutil
 import threading
 from datetime import datetime
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Callable
 from sqlalchemy.orm import Session
 
 from database.models import Track, UserReaction
@@ -40,7 +40,8 @@ class DiscoveryBufferManager:
     def __init__(self, music_dir: Optional[str] = None, session_factory=None):
         self.music_dir = os.path.abspath(music_dir or settings.MUSIC_DIR)
         self.buffer_dir = os.path.join(self.music_dir, self.BUFFER_SUBDIR)
-        self.session_factory = session_factory
+        self._session_factory = session_factory
+        self._stream_hooks: Dict[str, Any] = {}
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._worker_thread: Optional[threading.Thread] = None
@@ -49,18 +50,50 @@ class DiscoveryBufferManager:
         self.cleaner = BufferCleaner()
         self.refiller = BufferRefiller(lock=self._lock)
 
-    @property
-    def history_json_path(self) -> str:
-        return self.history.history_json_path
+    def configure_stream_hooks(
+        self,
+        is_streaming_fn: Callable[[int], bool],
+        schedule_removal_fn: Optional[Callable[..., None]] = None
+    ):
+        """Регистрирует внешние обработчики активных потоков для безопасного удаления файлов."""
+        self._stream_hooks["is_streaming"] = is_streaming_fn
+        self._stream_hooks["schedule_removal"] = schedule_removal_fn
+
+    def ensure_session_factory(self, session_factory):
+        """Устанавливает фабрику сессий БД для фонового воркера и дозагрузки."""
+        if session_factory is not None:
+            self._session_factory = session_factory
+
+    def history_exists(self) -> bool:
+        """Проверяет наличие файла истории буфера на диске."""
+        return self.history.exists()
+
+    def get_status(self, db: Session) -> Dict[str, Any]:
+        """Синхронизирует буфер и возвращает сводный статус для API."""
+        self.sync_buffer_files(db)
+        records = self.load_history()
+
+        buffered = sum(1 for r in records if r.get("status") == "buffered")
+        played = sum(1 for r in records if r.get("status") == "played")
+        saved = sum(1 for r in records if r.get("status") == "saved_permanent" or r.get("liked") is True)
+        expired = sum(1 for r in records if r.get("status") == "expired_deleted")
+
+        return {
+            "target_buffer_size": self.TARGET_BUFFER_SIZE,
+            "retention_days": self.RETENTION_DAYS,
+            "counts": {
+                "buffered_ready": buffered,
+                "played": played,
+                "saved_permanent": saved,
+                "expired_deleted": expired,
+                "total_history": len(records)
+            },
+            "history_file": self.history.get_history_filename()
+        }
 
     @property
-    def _is_refilling(self) -> bool:
+    def is_refilling(self) -> bool:
         return self.refiller.is_refilling
-
-    @_is_refilling.setter
-    def _is_refilling(self, val: bool):
-        with self._lock:
-            self.refiller._is_refilling = val
 
     def _ensure_dir(self):
         """Создает буферную директорию и при необходимости мигрирует устаревший файл истории."""
@@ -144,24 +177,10 @@ class DiscoveryBufferManager:
             self.save_history(records)
 
         # Запускаем фоновую дозагрузку буфера, чтобы в нем всегда было 2-3 трека
-        if self.session_factory:
+        if self._session_factory:
             self.trigger_background_refill()
 
-        return {
-            "id": track.id,
-            "title": track.title,
-            "artist": track.artist,
-            "album": track.album,
-            "duration": track.duration,
-            "audio_format": track.audio_format,
-            "file_path": track.file_path,
-            "bpm": track.bpm,
-            "energy": track.energy,
-            "valence": track.valence,
-            "is_discovery": True,
-            "discovery_reason": "🔥 Свежая новинка из сети",
-            "is_buffer_track": True
-        }
+        return track.to_discovery_dict()
 
     def handle_user_reaction(self, track_id: int, is_like: bool = False, is_disliked: bool = False, db: Session = None) -> bool:
         """
@@ -195,18 +214,21 @@ class DiscoveryBufferManager:
                         filename = os.path.basename(old_path)
                         new_path = os.path.join(fav_dir, filename)
 
-                        from streaming.streamer import is_track_streaming, schedule_delayed_removal
-                        if is_track_streaming(track_id):
+                        is_streaming_fn = self._stream_hooks.get("is_streaming")
+                        schedule_removal_fn = self._stream_hooks.get("schedule_removal")
+                        if is_streaming_fn and is_streaming_fn(track_id):
                             # Если трек сейчас активно воспроизводится, копируем файл для непрерывности
                             # и откладываем удаление оригинала, чтобы избежать WinError 32
                             shutil.copy2(old_path, new_path)
-                            schedule_delayed_removal(old_path, delay_seconds=300)
+                            if schedule_removal_fn:
+                                schedule_removal_fn(old_path, delay_seconds=300)
                         else:
                             try:
                                 shutil.move(old_path, new_path)
                             except (PermissionError, OSError):
                                 shutil.copy2(old_path, new_path)
-                                schedule_delayed_removal(old_path, delay_seconds=300)
+                                if schedule_removal_fn:
+                                    schedule_removal_fn(old_path, delay_seconds=300)
 
                         target_rec["file_path"] = new_path
                         if db:
@@ -292,7 +314,11 @@ class DiscoveryBufferManager:
         Проверяет срок жизни нелайкнутых треков (TTL = 3 дня).
         Удаляет файл с диска и запись из БД, но сохраняет метаданные в журнале навсегда.
         """
-        return self.cleaner.cleanup_expired_tracks(db, self.history)
+        return self.cleaner.cleanup_expired_tracks(
+            db,
+            self.history,
+            is_streaming_fn=self._stream_hooks.get("is_streaming")
+        )
 
     def refill_buffer(self, db: Session):
         """
@@ -309,7 +335,7 @@ class DiscoveryBufferManager:
     def trigger_background_refill(self):
         """Запускает дозаполнение буфера в отдельном фоновом потоке."""
         self.refiller.trigger_background_refill(
-            session_factory=self.session_factory,
+            session_factory=self._session_factory,
             refill_fn=self.refill_buffer
         )
 
@@ -340,17 +366,17 @@ class DiscoveryBufferManager:
 
         def _loop():
             # При запуске сервера единоразово проставляем лайки для всех треков основной папки
-            if self.session_factory:
+            if self._session_factory:
                 try:
-                    with self.session_factory() as db:
+                    with self._session_factory() as db:
                         self.backfill_main_folder_likes(db)
                 except Exception as be:
                     safe_print(f"[DiscoveryBuffer] Ошибка первичного авто-лайка фонотеки: {be}")
 
             while not self._stop_event.is_set():
-                if self.session_factory:
+                if self._session_factory:
                     try:
-                        db = self.session_factory()
+                        db = self._session_factory()
                         try:
                             self.cleanup_expired_tracks(db)
                             self.sync_buffer_files(db)

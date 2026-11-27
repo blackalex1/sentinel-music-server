@@ -4,7 +4,7 @@
  * плавной автопрокруткой и подсветкой активной строки без смены страницы.
  */
 
-import { state, updateState, onStateChange } from './state.js';
+import { state, updateState, onStateChange } from './core/state.js';
 import { getApiBase } from './config.js';
 import { fetchLyrics, refreshLyrics } from './api.js';
 import { seekTime } from './player.js';
@@ -41,6 +41,10 @@ export function initLyrics() {
     if (e.key === 'Escape' && overlay && overlay.classList.contains('active')) {
       toggleLyricsOverlay(false);
     }
+  });
+
+  window.addEventListener('lyrics:toggle', (e) => {
+    toggleLyricsOverlay(e.detail);
   });
 
   // Слушаем смену трека для автоматической предзагрузки текстов и обновления фона

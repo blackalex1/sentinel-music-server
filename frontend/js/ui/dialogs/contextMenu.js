@@ -2,13 +2,13 @@
  * Модуль контекстного меню действий над треком.
  */
 
-import { addToQueue, playNextInQueue } from '../player.js';
-import { openTrackVersionModal } from './trackVersions.js';
+import { addToQueue, playNextInQueue } from '../../player.js';
+import { openTrackVersionModal } from '../trackVersions.js';
 import { openAddToPlaylistModal, openDeleteTrackModal } from './modals.js';
-import { removeTrackFromPlaylist } from '../api.js';
-import { state } from '../state.js';
-import { showToast } from './toast.js';
-import { icon } from '../icons.js';
+import { removeTrackFromPlaylist } from '../../api.js';
+import { state } from '../../core/state.js';
+import { showToast } from '../toast.js';
+import { icon } from '../../core/icons.js';
 
 let activeContextMenu = null;
 

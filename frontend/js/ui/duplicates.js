@@ -5,10 +5,10 @@
 
 import { fetchDuplicates, deleteDuplicatesBatch, resolveDuplicateGroup } from '../api.js';
 import { playTrack, togglePlay, handleTrackDeleted } from '../player.js';
-import { state, onStateChange } from '../state.js';
-import { icon } from '../icons.js';
+import { state, onStateChange } from '../core/state.js';
+import { icon } from '../core/icons.js';
 import { escapeHtml, showToast } from './toast.js';
-import { showConfirm } from './notifications.js';
+import { showConfirm } from './dialogs/notifications.js';
 
 let duplicatesData = {
   total_groups: 0,
@@ -23,6 +23,13 @@ const groupsMap = new Map(); // key: groupId -> group
 const tracksMap = new Map(); // key: trackId -> { track, group }
 
 export function initDuplicatesUI() {
+  window.addEventListener('view:changed', (e) => {
+    const { viewName, shouldReload } = e.detail || {};
+    if (viewName === 'duplicates' && shouldReload) {
+      loadDuplicates();
+    }
+  });
+
   const btnRefresh = document.getElementById('btnRefreshDuplicates');
   if (btnRefresh) {
     btnRefresh.addEventListener('click', () => {

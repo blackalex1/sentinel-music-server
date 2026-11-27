@@ -10,10 +10,10 @@
 
 import { apiFetch } from './api.js';
 import { API_BASE } from './config.js';
-import { state } from './state.js';
-import { icon } from './icons.js';
+import { state } from './core/state.js';
+import { icon } from './core/icons.js';
 import { showToast } from './ui/toast.js';
-import { showConfirm, showAlert } from './ui/notifications.js';
+import { showConfirm, showAlert } from './ui/dialogs/notifications.js';
 import { switchView, registerPluginNavigation } from './ui/navigation.js';
 import { playTrack, togglePlay, pauseTrack, resumeTrack } from './player.js';
 import { toggleCandidatePreview, isCandidatePlaying, isCandidatePreviewSupported, getCandidateStreamUrl } from './candidatePreview.js';

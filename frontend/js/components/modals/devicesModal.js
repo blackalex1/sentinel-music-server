@@ -3,7 +3,7 @@
  * Позволяет переключать воспроизведение на колонку (Яндекс.Станция), смартфон или этот ПК.
  */
 
-import { icon } from '../../icons.js';
+import { icon } from '../../core/icons.js';
 
 export function renderDevicesModal() {
   return `

@@ -2,13 +2,18 @@
  * Модуль аудио-плеера и управления потоковым воспроизведением.
  */
 
-import { state, updateState } from './state.js';
+import { state, updateState } from './core/state.js';
 import { getApiBase, getAuthToken } from './config.js';
 import { sendReaction, fetchShuffleTracks } from './api.js';
-import { icon } from './icons.js';
-import { syncTrackReactionUI } from './ui/reactions.js';
+import { icon } from './core/icons.js';
 import { audioFx } from './audioFx.js';
-import { sendRemoteCommand } from './remote.js';
+
+function emitRemoteCommand(targetDeviceId, command, payload = {}) {
+  if (!targetDeviceId || typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('remote:send-command', {
+    detail: { targetDeviceId, command, payload }
+  }));
+}
 
 let audio = null;
 let audioCtx = null;
@@ -358,6 +363,172 @@ export function initPlayer() {
   });
 
   updateLoudnessBadgeUI();
+
+  if (typeof window !== 'undefined' && !window._playerRemoteListenersAttached) {
+    window._playerRemoteListenersAttached = true;
+
+    window.addEventListener('remote:state-synced', (e) => {
+      const { trackChanged } = e.detail || {};
+      if (trackChanged && state.currentTrack) {
+        updateTrackInfoUI(state.currentTrack);
+      }
+      if (typeof state.isPlaying === 'boolean') {
+        updatePlayButtonsUI(state.isPlaying);
+      }
+      updateTimelineUI();
+    });
+
+    window.addEventListener('remote:execute-command', (e) => {
+      const { command, payload = {}, setToast } = e.detail || {};
+      handleIncomingRemoteCommand(command, payload, setToast);
+    });
+  }
+}
+
+function handleIncomingRemoteCommand(command, payload = {}, setToast = () => {}) {
+  switch (command) {
+    case 'PLAY': {
+      const hasValidSource = audio && audio.src && audio.src !== window.location.href && !audio.src.endsWith('/null');
+      if (!hasValidSource) {
+        if (state.currentTrack) {
+          playTrack(state.currentTrack, state.queue, false, true, state.currentTime || 0);
+        } else if (state.tracks && state.tracks.length > 0) {
+          playTrack(state.tracks[0], state.tracks, false, true, 0);
+        }
+      } else if (audio.paused) {
+        audio.play().catch(e => {
+          console.warn('[Sentinel Connect] Ошибка запуска аудио:', e);
+          if (state.currentTrack) {
+            playTrack(state.currentTrack, state.queue, false, true, state.currentTime || 0);
+          }
+        });
+      }
+      updateState('isPlaying', true);
+      updatePlayButtonsUI(true);
+      setToast('Воспроизведение запущено удаленно');
+      break;
+    }
+
+    case 'PAUSE': {
+      if (audio && !audio.paused) {
+        audio.pause();
+      }
+      updateState('isPlaying', false);
+      updatePlayButtonsUI(false);
+      setToast('Пауза (удаленно)');
+      break;
+    }
+
+    case 'TOGGLE_PLAY': {
+      if (audio && !audio.paused) {
+        audio.pause();
+        updateState('isPlaying', false);
+        updatePlayButtonsUI(false);
+        setToast('Пауза (удаленно)');
+      } else {
+        const hasValidSource = audio && audio.src && audio.src !== window.location.href && !audio.src.endsWith('/null');
+        if (!hasValidSource) {
+          if (state.currentTrack) {
+            playTrack(state.currentTrack, state.queue, false, true, state.currentTime || 0);
+          } else if (state.tracks && state.tracks.length > 0) {
+            playTrack(state.tracks[0], state.tracks, false, true, 0);
+          }
+        } else {
+          audio.play().catch(e => {
+            console.warn('[Sentinel Connect] Ошибка запуска аудио при toggle:', e);
+            if (state.currentTrack) {
+              playTrack(state.currentTrack, state.queue, false, true, state.currentTime || 0);
+            }
+          });
+        }
+        updateState('isPlaying', true);
+        updatePlayButtonsUI(true);
+        setToast('Воспроизведение запущено удаленно');
+      }
+      break;
+    }
+
+    case 'NEXT':
+      nextTrack();
+      setToast('Следующий трек (удаленно)');
+      break;
+
+    case 'PREV':
+      prevTrack();
+      setToast('Предыдущий трек (удаленно)');
+      break;
+
+    case 'SEEK': {
+      const posSec = (payload.position_seconds !== undefined)
+        ? Number(payload.position_seconds)
+        : ((payload.position_ms !== undefined) ? Number(payload.position_ms) / 1000.0 : 0);
+      seekTime(posSec);
+      break;
+    }
+
+    case 'SET_VOLUME':
+      if (payload.volume !== undefined) {
+        setVolume(Number(payload.volume));
+      }
+      break;
+
+    case 'MUTE':
+      toggleMute();
+      break;
+
+    case 'PREPARE_TRACK':
+    case 'TRANSFER_PLAYBACK':
+    case 'PLAY_TRACK': {
+      if (payload.track) {
+        const track = { ...payload.track };
+        const cid = payload.candidate_id || payload.candidateId;
+        if (cid && !track.candidate_id && !track.candidateId) track.candidate_id = cid;
+        const isPrev = payload.is_preview ?? payload.isPreview;
+        if (isPrev !== undefined && track.is_preview === undefined && track.isPreview === undefined) track.is_preview = isPrev;
+        const cov = payload.cover_url || payload.coverUrl;
+        if (cov && !track.cover_url && !track.coverUrl) track.cover_url = cov;
+
+        const isTransfer = (command === 'PREPARE_TRACK' || command === 'TRANSFER_PLAYBACK');
+        const autoPlay = payload.auto_play !== undefined
+          ? Boolean(payload.auto_play)
+          : !isTransfer;
+        const posSec = (payload.position_seconds !== undefined)
+          ? Number(payload.position_seconds)
+          : ((payload.position_ms !== undefined) ? Number(payload.position_ms) / 1000.0 : 0);
+
+        playTrack(track, payload.queue || null, false, autoPlay, posSec);
+        setToast(autoPlay
+          ? `Удаленный запуск: ${track.artist || ''} - ${track.title || ''}`
+          : `Передано на ПК: ${track.artist || ''} - ${track.title || ''}`);
+      }
+      break;
+    }
+
+    case 'SHUFFLE':
+      if (payload.is_shuffle !== undefined) {
+        setShuffle(Boolean(payload.is_shuffle));
+      } else {
+        toggleShuffle();
+      }
+      break;
+
+    case 'REPEAT':
+      if (payload.repeat_mode) {
+        setRepeatMode(payload.repeat_mode);
+      } else {
+        toggleRepeat();
+      }
+      break;
+
+    case 'SET_LIMITER':
+      if (payload.loudness_enabled !== undefined) {
+        const targetState = Boolean(payload.loudness_enabled);
+        if (targetState !== Boolean(state.isLoudnessNormalization)) {
+          toggleLoudnessNormalization();
+        }
+      }
+      break;
+  }
 }
 
 export function shuffleListWithFirst(firstTrack, list) {
@@ -375,10 +546,53 @@ let isInitializingShuffle = false;
 /**
  * Инициализирует очередь перемешивания случайными треками со всего сервера (всей фонотеки).
  * Запускается асинхронно при старте трека с включенным режимом Shuffle,
- * гарантируя, что перемешивается вся коллекция, а не только текущая порция на экране.
+ * гарантируя, что перемешивается вся коллекция, сохраняя при этом историю прослушанных треков.
  */
 export async function initServerShuffleQueue(seedTrack) {
   if (!seedTrack || !state.isShuffle || state.activePlaylist || state.isStreamActive) return;
+
+  const curIdx = Array.isArray(state.queue) ? state.queue.findIndex(t => t.id === seedTrack.id) : -1;
+
+  // Если трек уже присутствует в текущей очереди:
+  if (curIdx >= 0 && state.queue.length > 1) {
+    const remainingUpcoming = state.queue.length - (curIdx + 1);
+    // Если впереди достаточно треков, сохраняем очередь и историю (0..curIdx) без изменений!
+    if (remainingUpcoming >= 10) {
+      return;
+    }
+
+    if (isInitializingShuffle) return;
+    isInitializingShuffle = true;
+    try {
+      const existingIds = state.queue.map(t => t.id);
+      const mood = state.streamMood && state.streamMood !== 'default' && state.streamMood !== 'all' ? state.streamMood : null;
+      const serverTracks = await fetchShuffleTracks(30, mood, existingIds.slice(-100));
+      if (serverTracks && serverTracks.length > 0 && state.isShuffle && !state.activePlaylist && !state.isStreamActive) {
+        const existingSet = new Set(existingIds);
+        const filtered = serverTracks.filter(t => !existingSet.has(t.id));
+        if (filtered.length > 0) {
+          const updatedQueue = [...state.queue, ...filtered];
+          updateState('queue', updatedQueue);
+          updateState('queueIndex', curIdx);
+          savePlaybackSession(true);
+          window.dispatchEvent(new CustomEvent('queue:updated'));
+          if (state.selectedRemoteDevice) {
+            emitRemoteCommand(state.selectedRemoteDevice.id, 'SET_QUEUE', {
+              queue: updatedQueue.slice(Math.max(0, curIdx - 10), curIdx + 40),
+              track_id: seedTrack.id
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[Shuffle] Ошибка дозагрузки треков в shuffle очередь:', err);
+    } finally {
+      isInitializingShuffle = false;
+    }
+    return;
+  }
+
+  // Если трека нет в очереди (запуск нового трека из поиска или медиатеки с включенным shuffle):
   if (isInitializingShuffle) return;
   isInitializingShuffle = true;
 
@@ -387,17 +601,25 @@ export async function initServerShuffleQueue(seedTrack) {
     const serverTracks = await fetchShuffleTracks(50, mood, [seedTrack.id]);
     if (serverTracks && serverTracks.length > 0 && state.isShuffle && state.currentTrack && state.currentTrack.id === seedTrack.id && !state.activePlaylist && !state.isStreamActive) {
       const filtered = serverTracks.filter(t => t.id !== seedTrack.id);
-      const newQueue = [seedTrack, ...filtered];
+
+      // Если в истории есть ранее игравшие треки, подставляем их перед seedTrack,
+      // чтобы пользователь мог сразу нажать "Предыдущий трек" и вернуться к ним!
+      const pastTracks = (Array.isArray(state.history) && state.history.length > 0)
+        ? state.history.slice(0, 10).reverse()
+        : [];
+
+      const newQueue = [...pastTracks, seedTrack, ...filtered];
+      const newQueueIndex = pastTracks.length;
       updateState('queue', newQueue);
-      updateState('queueIndex', 0);
+      updateState('queueIndex', newQueueIndex);
       savePlaybackSession(true);
       window.dispatchEvent(new CustomEvent('queue:updated'));
-      console.log(`[Shuffle] Очередь случайного порядка обновлена со всего сервера (${filtered.length} треков)`);
+      console.log(`[Shuffle] Очередь случайного порядка инициализирована со всего сервера (${filtered.length} новых треков, история: ${pastTracks.length})`);
 
       // Синхронизируем новую случайную очередь со всем сервером на удаленном устройстве (колонке/смартфоне)
       if (state.selectedRemoteDevice) {
-        sendRemoteCommand(state.selectedRemoteDevice.id, 'SET_QUEUE', {
-          queue: newQueue.slice(0, 50),
+        emitRemoteCommand(state.selectedRemoteDevice.id, 'SET_QUEUE', {
+          queue: newQueue.slice(Math.max(0, newQueueIndex - 10), newQueueIndex + 40),
           track_id: seedTrack.id
         });
       }
@@ -409,19 +631,34 @@ export async function initServerShuffleQueue(seedTrack) {
   }
 }
 
-export function playTrack(track, queueList = null, isStream = false, autoPlay = true, startPosition = 0) {
+export function playTrack(track, queueList = null, isStream = false, autoPlay = true, startPosition = 0, isNavigatingBack = false) {
   if (!track) return;
+
+  // 1. Всегда сохраняем предыдущий трек в историю (если не возвращаемся назад по истории)
+  if (!isNavigatingBack && state.currentTrack && state.currentTrack.id !== track.id) {
+    const currentHist = Array.isArray(state.history) ? state.history : [];
+    if (currentHist.length === 0 || currentHist[0].id !== state.currentTrack.id) {
+      if (!state.currentTrack.is_preview && !state.currentTrack.is_candidate) {
+        updateState('history', [state.currentTrack, ...currentHist].slice(0, 50));
+      }
+    }
+  }
 
   // Если активно удаленное устройство Sentinel Connect (колонка или смартфон)
   if (state.selectedRemoteDevice) {
     const targetId = state.selectedRemoteDevice.id;
     let effectiveQueue = queueList || state.queue || [track];
-    if (state.isShuffle && effectiveQueue.length > 1) {
+    // Перемешиваем очередь только если передан новый явный список треков (например, запуск плейлиста или альбома в shuffle)
+    if (queueList && state.isShuffle && effectiveQueue.length > 1) {
       effectiveQueue = shuffleListWithFirst(track, effectiveQueue);
     }
-    sendRemoteCommand(targetId, 'PLAY_TRACK', {
+    const effectiveIdx = effectiveQueue.findIndex(t => t.id === track.id);
+    const resolvedIdx = effectiveIdx >= 0 ? effectiveIdx : 0;
+    updateState('queueIndex', resolvedIdx);
+
+    emitRemoteCommand(targetId, 'PLAY_TRACK', {
       track,
-      queue: effectiveQueue.slice(0, 50),
+      queue: effectiveQueue.slice(Math.max(0, resolvedIdx - 10), resolvedIdx + 40),
       auto_play: autoPlay,
       position_seconds: startPosition || 0,
       position_ms: Math.round((startPosition || 0) * 1000)
@@ -444,16 +681,6 @@ export function playTrack(track, queueList = null, isStream = false, autoPlay = 
       initServerShuffleQueue(track);
     }
     return;
-  }
-
-  // Если был текущий трек и он отличается от нового, сохраняем его в историю
-  if (state.currentTrack && state.currentTrack.id !== track.id) {
-    const currentHist = Array.isArray(state.history) ? state.history : [];
-    if (currentHist.length === 0 || currentHist[0].id !== state.currentTrack.id) {
-      if (!state.currentTrack.is_preview && !state.currentTrack.is_candidate) {
-        updateState('history', [state.currentTrack, ...currentHist].slice(0, 50));
-      }
-    }
   }
 
   if (track.is_preview || track.is_candidate) {
@@ -617,7 +844,7 @@ export function playTrack(track, queueList = null, isStream = false, autoPlay = 
 
 export function togglePlay() {
   if (state.selectedRemoteDevice) {
-    sendRemoteCommand(state.selectedRemoteDevice.id, 'TOGGLE_PLAY');
+    emitRemoteCommand(state.selectedRemoteDevice.id, 'TOGGLE_PLAY');
     const nextState = !state.isPlaying;
     updateState('isPlaying', nextState);
     updatePlayButtonsUI(nextState);
@@ -646,7 +873,7 @@ export function togglePlay() {
 
 export function pauseTrack() {
   if (state.selectedRemoteDevice) {
-    sendRemoteCommand(state.selectedRemoteDevice.id, 'PAUSE');
+    emitRemoteCommand(state.selectedRemoteDevice.id, 'PAUSE');
     updateState('isPlaying', false);
     updatePlayButtonsUI(false);
     return;
@@ -658,7 +885,7 @@ export function pauseTrack() {
 
 export function resumeTrack() {
   if (state.selectedRemoteDevice) {
-    sendRemoteCommand(state.selectedRemoteDevice.id, 'PLAY');
+    emitRemoteCommand(state.selectedRemoteDevice.id, 'PLAY');
     updateState('isPlaying', true);
     updatePlayButtonsUI(true);
     return;
@@ -672,7 +899,7 @@ export function resumeTrack() {
 
 export async function nextTrack() {
   if (state.selectedRemoteDevice) {
-    sendRemoteCommand(state.selectedRemoteDevice.id, 'NEXT');
+    emitRemoteCommand(state.selectedRemoteDevice.id, 'NEXT');
     return;
   }
   if (state.isStreamActive) {
@@ -731,10 +958,10 @@ export function prevTrack() {
     if (state.currentTime > 3) {
       updateState('currentTime', 0);
       updateTimelineUI();
-      sendRemoteCommand(state.selectedRemoteDevice.id, 'SEEK', { position_ms: 0, position_seconds: 0 });
+      emitRemoteCommand(state.selectedRemoteDevice.id, 'SEEK', { position_ms: 0, position_seconds: 0 });
       return;
     }
-    sendRemoteCommand(state.selectedRemoteDevice.id, 'PREV');
+    emitRemoteCommand(state.selectedRemoteDevice.id, 'PREV');
     return;
   }
   if (audio && audio.currentTime > 3) {
@@ -761,14 +988,19 @@ export function prevTrack() {
       const newQueue = [prevTrackFromHistory, ...state.queue];
       updateState('queue', newQueue);
       updateState('queueIndex', 0);
-      playTrack(prevTrackFromHistory);
+      playTrack(prevTrackFromHistory, null, false, true, 0, true);
+      return;
+    }
+    // В режиме Shuffle не прыгаем в случайный конец очереди при отсутствии истории
+    if (state.isShuffle) {
+      if (audio) audio.currentTime = 0;
       return;
     }
     prevIdx = state.repeatMode === 'all' ? state.queue.length - 1 : 0;
   }
 
   updateState('queueIndex', prevIdx);
-  playTrack(state.queue[prevIdx]);
+  playTrack(state.queue[prevIdx], null, false, true, 0, true);
 }
 
 export function seekPercentage(pct) {
@@ -786,7 +1018,7 @@ export function seekTime(seconds) {
   updateState('currentTime', target);
   updateTimelineUI();
   if (state.selectedRemoteDevice) {
-    sendRemoteCommand(state.selectedRemoteDevice.id, 'SEEK', {
+    emitRemoteCommand(state.selectedRemoteDevice.id, 'SEEK', {
       position_seconds: target,
       position_ms: Math.round(target * 1000)
     });
@@ -810,7 +1042,7 @@ export function setVolume(val) {
   const expFill = document.getElementById('expandedVolumeFill');
   if (expFill) expFill.style.width = `${v * 100}%`;
   if (state.selectedRemoteDevice) {
-    sendRemoteCommand(state.selectedRemoteDevice.id, 'SET_VOLUME', { volume: v });
+    emitRemoteCommand(state.selectedRemoteDevice.id, 'SET_VOLUME', { volume: v });
     return;
   }
   ensureAudioGraph();
@@ -862,7 +1094,7 @@ export async function toggleShuffle() {
     updateState('isShuffle', next);
     const btn = document.getElementById('btnShuffle');
     if (btn) btn.classList.toggle('active', next);
-    sendRemoteCommand(state.selectedRemoteDevice.id, 'SHUFFLE', { is_shuffle: next });
+    emitRemoteCommand(state.selectedRemoteDevice.id, 'SHUFFLE', { is_shuffle: next });
     return;
   }
   const next = !state.isShuffle;
@@ -874,9 +1106,23 @@ export async function toggleShuffle() {
   if (next) {
     window.dispatchEvent(new CustomEvent('app:toast', { detail: 'Случайный порядок включен' }));
     if (state.currentTrack && state.queue && state.queue.length > 1) {
-      const shuffled = shuffleListWithFirst(state.currentTrack, state.queue);
-      updateState('queue', shuffled);
-      updateState('queueIndex', 0);
+      const curIdx = state.queue.findIndex(t => t.id === state.currentTrack.id);
+      if (curIdx >= 0) {
+        // Сохраняем историю воспроизведения (все треки от 0 до текущего включительно)
+        const pastAndCurrent = state.queue.slice(0, curIdx + 1);
+        const upcoming = state.queue.slice(curIdx + 1);
+        for (let i = upcoming.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [upcoming[i], upcoming[j]] = [upcoming[j], upcoming[i]];
+        }
+        const newQueue = [...pastAndCurrent, ...upcoming];
+        updateState('queue', newQueue);
+        updateState('queueIndex', curIdx);
+      } else {
+        const shuffled = shuffleListWithFirst(state.currentTrack, state.queue);
+        updateState('queue', shuffled);
+        updateState('queueIndex', 0);
+      }
       savePlaybackSession(true);
       if (!state.activePlaylist && !state.isStreamActive) {
         initServerShuffleQueue(state.currentTrack);
@@ -923,7 +1169,7 @@ export function setRepeatMode(mode) {
     btn.innerHTML = valid === 'one' ? icon('repeatOne', { size: 17 }) : icon('repeat', { size: 17 });
   }
   if (state.selectedRemoteDevice) {
-    sendRemoteCommand(state.selectedRemoteDevice.id, 'REPEAT', { repeat_mode: valid, mode: valid });
+    emitRemoteCommand(state.selectedRemoteDevice.id, 'REPEAT', { repeat_mode: valid, mode: valid });
     return;
   }
   savePlaybackSession(true);
@@ -1036,10 +1282,11 @@ export function updateTrackInfoUI(track) {
   }
 
   // Сквозная синхронизация состояния лайка во всех компонентах интерфейса
-  if (typeof track.id === 'number' && track.id > 0) {
-    syncTrackReactionUI(track.id, !!track.is_liked, !!track.is_disliked);
-  } else {
-    syncTrackReactionUI(null, false, false);
+  if (typeof window !== 'undefined') {
+    const detail = (typeof track.id === 'number' && track.id > 0)
+      ? { trackId: track.id, isLiked: !!track.is_liked, isDisliked: !!track.is_disliked }
+      : { trackId: null, isLiked: false, isDisliked: false };
+    window.dispatchEvent(new CustomEvent('player:reaction-sync', { detail }));
   }
 }
 

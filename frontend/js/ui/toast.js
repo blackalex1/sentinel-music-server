@@ -3,7 +3,7 @@
  * Интегрирован с векторной системой иконок Sentinel SVG Icons.
  */
 
-import { icon, stripEmojis } from '../icons.js';
+import { icon, stripEmojis } from '../core/icons.js';
 
 export function showToast(payload, forcedIconName = null) {
   let container = document.getElementById('toastContainer');

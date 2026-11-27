@@ -3,10 +3,10 @@
  * Обеспечивает двустороннее связывание между DOM-элементами модального окна и DSP-движком audioFx.js.
  */
 
-import { audioFx, EQ_PRESETS, LIMITER_MODES } from '../audioFx.js';
-import { ensureAudioGraph, toggleLoudnessNormalization } from '../player.js';
-import { state as playerState } from '../state.js';
-import { showToast } from './toast.js';
+import { audioFx, EQ_PRESETS, LIMITER_MODES } from '../../audioFx.js';
+import { ensureAudioGraph, toggleLoudnessNormalization } from '../../player.js';
+import { state as playerState } from '../../core/state.js';
+import { showToast } from '../toast.js';
 
 let isInitialized = false;
 
@@ -261,4 +261,24 @@ export function setupEqualizerUI() {
 
   // Первичная синхронизация UI
   syncEqualizerUI(audioFx.getState());
+
+  window.addEventListener('remote:execute-command', (e) => {
+    const { command, payload = {} } = e.detail || {};
+    if (command === 'SET_EQUALIZER') {
+      if (payload.enabled !== undefined) audioFx.setEnabled(Boolean(payload.enabled));
+      if (payload.preset) audioFx.setPreset(payload.preset);
+      if (payload.band_index !== undefined && payload.level_db !== undefined) {
+        audioFx.setBandLevel(Number(payload.band_index), Number(payload.level_db));
+      }
+      if (Array.isArray(payload.bands)) {
+        payload.bands.forEach((lvl, idx) => audioFx.setBandLevel(idx, Number(lvl)));
+      }
+      if (payload.bass_boost !== undefined) audioFx.setBassBoost(Number(payload.bass_boost));
+      if (payload.reset) audioFx.resetToFlat();
+      try { syncEqualizerUI(); } catch (_) {}
+    } else if (command === 'SET_LIMITER' && payload.mode) {
+      audioFx.setLimiterMode(payload.mode);
+      try { syncEqualizerUI(); } catch (_) {}
+    }
+  });
 }

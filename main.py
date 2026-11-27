@@ -18,7 +18,7 @@ from fastapi.openapi.utils import get_openapi
 
 from core.config import settings
 from database.db import engine, Base, SessionLocal
-from core.bootstrap import bootstrap_admin_user
+from database.bootstrap import bootstrap_admin_user
 from plugin_system.manager import plugin_manager
 from streaming.watcher import music_watcher
 from database.search_index import init_search_index
@@ -63,9 +63,9 @@ async def lifespan(app: FastAPI):
         with SessionLocal() as db:
             bootstrap_admin_user(db, credentials_path=credentials_file)
 
-    if not plugin_manager.plugins:
+    if not plugin_manager.list_plugins(include_disabled=True):
         plugin_manager.load_plugins()
-    print(f"[Server] Активно расширений и плагинов: {len(plugin_manager.plugins)}")
+    print(f"[Server] Активно расширений и плагинов: {len(plugin_manager.list_plugins(include_disabled=True))}")
     await plugin_manager.startup({"engine": engine})
 
     if settings.WATCHDOG_ENABLED and os.path.exists(settings.MUSIC_DIR):
@@ -109,7 +109,9 @@ async def lifespan(app: FastAPI):
 
     # Запуск фонового воркера автономного буфера новинок (Discovery Buffer & TTL Retention)
     from recommendations.buffer_manager import discovery_buffer_manager
-    discovery_buffer_manager.session_factory = SessionLocal
+    from streaming.streamer import is_track_streaming, schedule_delayed_removal
+    discovery_buffer_manager.ensure_session_factory(SessionLocal)
+    discovery_buffer_manager.configure_stream_hooks(is_track_streaming, schedule_delayed_removal)
     discovery_buffer_manager.start_worker()
 
     try:
@@ -127,22 +129,7 @@ app = FastAPI(
 )
 
 # Безопасная настройка CORS для клиентов Sentinel Music (Tauri Desktop на Windows/macOS/Linux, Web и локальный доступ)
-DEFAULT_CLIENT_ORIGINS = [
-    "http://localhost",
-    "http://localhost:8000",
-    "http://127.0.0.1",
-    "http://127.0.0.1:8000",
-    "http://tauri.localhost",
-    "https://tauri.localhost",
-    "tauri://localhost"
-]
-
-allowed_origins_raw = getattr(settings, "ALLOWED_ORIGINS", "") or os.getenv("ALLOWED_ORIGINS", "")
-if allowed_origins_raw.strip():
-    user_origins = [o.strip() for o in allowed_origins_raw.split(",") if o.strip()]
-    cors_origins = list(dict.fromkeys(DEFAULT_CLIENT_ORIGINS + user_origins))
-else:
-    cors_origins = DEFAULT_CLIENT_ORIGINS
+cors_origins = settings.get_cors_origins()
 
 app.add_middleware(
     CORSMiddleware,

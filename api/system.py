@@ -8,7 +8,7 @@ from database.db import get_db
 from database.models import User, Track
 from streaming.scanner import scan_directory
 from plugin_system.manager import plugin_manager
-from core.security import get_current_user, get_current_user_optional, get_current_admin_user
+from api.deps import get_current_user, get_current_user_optional, get_current_admin_user
 
 router = APIRouter(tags=["Система и Индексация"])
 
@@ -94,20 +94,7 @@ def trigger_scan(
 @router.get("/plugins")
 def list_plugins(current_user: Optional[User] = Depends(get_current_user_optional)):
     """Возвращает список активных подключенных плагинов расширения."""
-    return [
-        {
-            "name": p.name,
-            "version": getattr(p, "version", "1.0.0"),
-            "description": getattr(p, "description", ""),
-            "priority": getattr(p, "priority", 100),
-            "enabled": p.enabled,
-            "has_ui": getattr(p, "has_ui", False),
-            "ui_entry": getattr(p, "ui_entry", None),
-            "ui_styles": getattr(p, "ui_styles", None),
-        }
-        for p in plugin_manager.plugins
-        if p.enabled
-    ]
+    return plugin_manager.list_plugins()
 
 
 @router.post("/ingest/request")

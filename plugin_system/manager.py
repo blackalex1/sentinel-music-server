@@ -83,12 +83,47 @@ class PluginManager:
             env_val = os.environ.get("SENTINEL_ALLOWED_PLUGINS", "").strip()
             if env_val:
                 self.allowed_plugins = {p.strip() for p in env_val.split(",") if p.strip()}
-        self.plugins: List[BasePlugin] = []
+        self._plugins: List[BasePlugin] = []
         self.circuit_breaker = PluginCircuitBreaker()
+
+    def set_plugins(self, plugins: List[BasePlugin]) -> None:
+        """Заменяет список зарегистрированных плагинов (используется в тестах)."""
+        self._plugins = list(plugins)
+
+    def iter_enabled_plugins(self) -> List[BasePlugin]:
+        """Возвращает список активных плагинов."""
+        return [p for p in self._plugins if getattr(p, "enabled", False)]
+
+    def list_plugins(self, include_disabled: bool = False) -> List[Dict[str, Any]]:
+        """Возвращает метаданные загруженных плагинов."""
+        return [
+            {
+                "name": p.name,
+                "version": getattr(p, "version", "1.0.0"),
+                "description": getattr(p, "description", ""),
+                "priority": getattr(p, "priority", 100),
+                "enabled": p.enabled,
+                "has_ui": getattr(p, "has_ui", False),
+                "ui_entry": getattr(p, "ui_entry", None),
+                "ui_styles": getattr(p, "ui_styles", None),
+            }
+            for p in self._plugins
+            if include_disabled or p.enabled
+        ]
+
+    def list_ingestion_plugin_names(self) -> List[str]:
+        """Возвращает имена активных плагинов импорта треков (исключая batch)."""
+        names: List[str] = []
+        for p in self._plugins:
+            if getattr(p, "enabled", False) and "batch" not in p.name.lower():
+                import_method = getattr(p, "on_track_import_request", None)
+                if import_method and getattr(import_method, "__func__", None) is not BasePlugin.on_track_import_request:
+                    names.append(p.name)
+        return names
 
     def load_plugins(self) -> int:
         """Сканирует папку plugins/ и загружает все найденные модули и пакеты."""
-        self.plugins.clear()
+        self._plugins.clear()
         if not os.path.exists(self.plugins_dir):
             return 0
 
@@ -173,7 +208,7 @@ class PluginManager:
                                     if not getattr(plugin_instance, "ui_styles", None) and os.path.exists(os.path.join(ui_dir, "styles.css")):
                                         plugin_instance.ui_styles = f"/plugins/{item}/styles.css"
 
-                            self.plugins.append(plugin_instance)
+                            self._plugins.append(plugin_instance)
                             if getattr(obj, "name", None):
                                 seen_names.add(obj.name)
                             ui_info = f" [UI: {plugin_instance.ui_entry}]" if getattr(plugin_instance, "has_ui", False) else ""
@@ -183,7 +218,7 @@ class PluginManager:
                 print(f"[PluginManager] Ошибка загрузки плагина {item}: {e}")
 
         # Сортируем плагины по приоритету (меньшее число выполняется раньше)
-        self.plugins.sort(key=lambda p: getattr(p, "priority", 100))
+        self._plugins.sort(key=lambda p: getattr(p, "priority", 100))
         return loaded_count
 
     def mount_plugin_assets(self, app) -> None:
@@ -220,7 +255,7 @@ class PluginManager:
         Позволяет плагинам предоставлять собственные HTTP эндпоинты без изменения ядра.
         """
         mounted = 0
-        for p in self.plugins:
+        for p in self._plugins:
             if p.enabled and hasattr(p, "get_router"):
                 try:
                     router = p.get_router()
@@ -234,7 +269,7 @@ class PluginManager:
 
     async def startup(self, context: Dict[str, Any]) -> None:
         """Оповещает все плагины о запуске сервера."""
-        for p in self.plugins:
+        for p in self._plugins:
             try:
                 await p.on_startup(context)
             except Exception as e:
@@ -242,7 +277,7 @@ class PluginManager:
 
     async def shutdown(self) -> None:
         """Оповещает все плагины об остановке."""
-        for p in self.plugins:
+        for p in self._plugins:
             try:
                 await p.on_shutdown()
             except Exception as e:
@@ -263,7 +298,7 @@ class PluginManager:
         и режим принудительной замены файла (force_replace).
         """
         excluded = [s.lower().strip() for s in (exclude_sources or []) if s]
-        for p in self.plugins:
+        for p in self._plugins:
             p_name = p.name.lower()
             if any(exc in p_name for exc in excluded):
                 print(f"[PluginManager] Пропуск плагина {p.name} (в списке исключений: {excluded})")
@@ -293,7 +328,7 @@ class PluginManager:
     def has_ingestion_plugins(self) -> bool:
         """Проверяет наличие активных плагинов для скачивания/импорта музыки."""
         from plugin_system.base import BasePlugin
-        for p in self.plugins:
+        for p in self._plugins:
             if getattr(p, "enabled", False) and "batch" not in p.name.lower():
                 import_method = getattr(p, "on_track_import_request", None)
                 if import_method and getattr(import_method, "__func__", None) is not BasePlugin.on_track_import_request:
@@ -329,7 +364,7 @@ class PluginManager:
                 print(f"[PluginManager] Ошибка в search_candidates плагина {p.name}: {e}")
             return []
 
-        tasks = [_query_plugin(p) for p in self.plugins]
+        tasks = [_query_plugin(p) for p in self._plugins]
         gathered = await asyncio.gather(*tasks, return_exceptions=True)
 
         all_candidates = []
@@ -385,7 +420,7 @@ class PluginManager:
         target_plugin = candidate.get("plugin_name", "")
         target_source = candidate.get("source", "").lower()
 
-        for p in self.plugins:
+        for p in self._plugins:
             # Находим нужный плагин по имени или source
             if p.name == target_plugin or (target_source and target_source in p.name.lower()):
                 try:
@@ -408,7 +443,7 @@ class PluginManager:
         target_plugin = candidate.get("plugin_name", "")
         target_source = candidate.get("source", "").lower()
 
-        for p in self.plugins:
+        for p in self._plugins:
             if p.name == target_plugin or (target_source and target_source in p.name.lower()):
                 try:
                     if hasattr(p, "get_candidate_preview_url"):
@@ -424,7 +459,7 @@ class PluginManager:
 
     async def notify_reaction(self, track_id: int, is_like: bool, is_dislike: bool) -> None:
         """Оповещает плагины о реакции пользователя."""
-        for p in self.plugins:
+        for p in self._plugins:
             try:
                 await p.on_user_reaction(track_id, is_like, is_dislike)
             except Exception as e:
@@ -435,7 +470,7 @@ class PluginManager:
         Опрашивает плагины для получения обложки трека.
         Первый плагин, вернувший (data, mime), выигрывает.
         """
-        for p in self.plugins:
+        for p in self._plugins:
             try:
                 if hasattr(p, "get_cover_for_track"):
                     data, mime = await p.get_cover_for_track(track)
@@ -450,7 +485,7 @@ class PluginManager:
         Опрашивает плагины для получения текста песни (синхронизированного караоке или обычного).
         Первый плагин, вернувший непустой текст, выигрывает.
         """
-        for p in self.plugins:
+        for p in self._plugins:
             try:
                 if hasattr(p, "get_lyrics_for_track"):
                     is_synced, lines, raw = await p.get_lyrics_for_track(track)
@@ -462,7 +497,7 @@ class PluginManager:
 
     def get_plugin(self, name: str) -> Optional[BasePlugin]:
         """Возвращает экземпляр зарегистрированного плагина по его имени."""
-        for p in self.plugins:
+        for p in self._plugins:
             if p.name.lower() == name.lower():
                 return p
         return None
@@ -472,7 +507,7 @@ class PluginManager:
         Восстанавливает информацию о кандидате через плагины, если запись устарела в кэше.
         Устраняет необходимость жесткого кодирования префиксов ID в ядре.
         """
-        for p in self.plugins:
+        for p in self._plugins:
             if p.enabled and hasattr(p, "can_handle_candidate"):
                 try:
                     if p.can_handle_candidate(candidate_id):
@@ -503,7 +538,7 @@ class PluginManager:
         if any(kw in target_source for kw in ("p2p", "torrent", "peer")):
             return False
 
-        for p in self.plugins:
+        for p in self._plugins:
             if p.name == target_plugin or (target_source and target_source in p.name.lower()):
                 if hasattr(p, "can_preview_candidate"):
                     try:
@@ -519,7 +554,7 @@ class PluginManager:
         target_plugin = candidate.get("plugin_name", "")
         target_source = candidate.get("source", "").lower()
 
-        for p in self.plugins:
+        for p in self._plugins:
             if p.name == target_plugin or (target_source and target_source in p.name.lower()):
                 if hasattr(p, "get_preview_headers"):
                     try:
@@ -536,7 +571,7 @@ class PluginManager:
         target_plugin = candidate.get("plugin_name", "")
         target_source = candidate.get("source", "").lower()
 
-        for p in self.plugins:
+        for p in self._plugins:
             if p.name == target_plugin or (target_source and target_source in p.name.lower()):
                 if hasattr(p, "get_preview_stream"):
                     try:
@@ -551,7 +586,7 @@ class PluginManager:
         """
         Делегирует пакетное заполнение обложек плагину обложек без привязки к его конкретному имени.
         """
-        for p in self.plugins:
+        for p in self._plugins:
             if p.enabled and hasattr(p, "backfill_covers"):
                 try:
                     res = await p.backfill_covers(db, limit=limit)
@@ -566,7 +601,7 @@ class PluginManager:
         Очищает дисковый кэш обложки трека через плагины обложек.
         """
         cleared = False
-        for p in self.plugins:
+        for p in self._plugins:
             if p.enabled and hasattr(p, "clear_cover_cache"):
                 try:
                     if p.clear_cover_cache(track_id):

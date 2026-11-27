@@ -10,7 +10,7 @@ from recommendations.vibe_engine import VibeEngine
 from recommendations.analyzer import library_analyzer
 from recommendations.discovery import discovery_engine
 from plugin_system.manager import plugin_manager
-from core.security import get_current_user, get_current_admin_user
+from api.deps import get_current_user, get_current_admin_user
 
 router = APIRouter(tags=["Поток и Реакции"])
 
@@ -148,10 +148,11 @@ def get_discovery_candidates(
 ):
     """Возвращает список актуальных рекомендаций и открытий из музыкального графа."""
     seeds = discovery_engine.get_seed_artists(db)
+    total_cached, candidates = discovery_engine.get_cached_candidates_snapshot(15)
     return {
         "seed_artists": seeds,
-        "cached_candidates_count": len(discovery_engine._cache_candidates),
-        "candidates": discovery_engine._cache_candidates[:15]
+        "cached_candidates_count": total_cached,
+        "candidates": candidates
     }
 
 
@@ -245,26 +246,7 @@ def get_stream_buffer_status(
     Возвращает статус автономного буфера предзагрузки: сколько готово, сколько сыграло, сколько сохранено.
     """
     from recommendations.buffer_manager import discovery_buffer_manager
-    discovery_buffer_manager.sync_buffer_files(db)
-    records = discovery_buffer_manager.load_history()
-
-    buffered = sum(1 for r in records if r.get("status") == "buffered")
-    played = sum(1 for r in records if r.get("status") == "played")
-    saved = sum(1 for r in records if r.get("status") == "saved_permanent" or r.get("liked") is True)
-    expired = sum(1 for r in records if r.get("status") == "expired_deleted")
-
-    return {
-        "target_buffer_size": discovery_buffer_manager.TARGET_BUFFER_SIZE,
-        "retention_days": discovery_buffer_manager.RETENTION_DAYS,
-        "counts": {
-            "buffered_ready": buffered,
-            "played": played,
-            "saved_permanent": saved,
-            "expired_deleted": expired,
-            "total_history": len(records)
-        },
-        "history_file": os.path.basename(discovery_buffer_manager.history_json_path)
-    }
+    return discovery_buffer_manager.get_status(db)
 
 
 @router.get("/stream/capability")
@@ -278,14 +260,7 @@ def get_stream_capability(
     - Общее количество треков в фонотеке.
     - Доступность фоллбэка на внешние превью-потоки.
     """
-    from plugin_system.base import BasePlugin
-
-    ingestion_plugins = []
-    for p in plugin_manager.plugins:
-        if getattr(p, "enabled", False) and "batch" not in p.name.lower():
-            import_method = getattr(p, "on_track_import_request", None)
-            if import_method and getattr(import_method, "__func__", None) is not BasePlugin.on_track_import_request:
-                ingestion_plugins.append(p.name)
+    ingestion_plugins = plugin_manager.list_ingestion_plugin_names()
 
     has_ingestion = len(ingestion_plugins) > 0
     total_tracks = db.query(Track).count()

@@ -4,8 +4,8 @@
  * в фирменном стиле Sentinel Design System с векторными SVG-пиктограммами.
  */
 
-import { icon } from '../icons.js';
-import { escapeHtml } from './toast.js';
+import { icon } from '../../core/icons.js';
+import { escapeHtml } from '../toast.js';
 
 let activeDialogResolve = null;
 let activeDialogKeyHandler = null;

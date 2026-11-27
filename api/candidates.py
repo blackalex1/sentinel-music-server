@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from database.db import get_db
 from database.models import Track, User
-from core.security import get_current_user, get_current_admin_user
+from api.deps import get_current_user, get_current_admin_user
 
 router = APIRouter(tags=["Кандидаты и Импорт версий"])
 

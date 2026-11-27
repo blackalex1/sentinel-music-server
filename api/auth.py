@@ -23,11 +23,13 @@ from core.security import (
     verify_password,
     dummy_verify_password,
     generate_session_token,
+    create_encrypted_token,
+    decrypt_encrypted_token
+)
+from api.deps import (
     get_current_user,
     get_current_admin_user,
     get_current_user_optional,
-    create_encrypted_token,
-    decrypt_encrypted_token
 )
 
 router = APIRouter(prefix="/auth", tags=["Аутентификация"])
@@ -316,20 +318,7 @@ async def admin_delete_user(
     # 1. Принудительное отключение активных подключений в Remote Connect
     try:
         from api.remote import remote_manager
-        conn_dict = remote_manager._connections.get(user_id, {})
-        for dev in list(conn_dict.values()):
-            try:
-                await dev.websocket.close(code=1008)
-            except Exception:
-                pass
-            dev_id = getattr(dev, "device_id", None)
-            if dev_id:
-                await remote_manager.disconnect(user_id, dev_id)
-
-        if user_id in remote_manager._connections:
-            del remote_manager._connections[user_id]
-        if user_id in remote_manager._last_playback_session:
-            del remote_manager._last_playback_session[user_id]
+        await remote_manager.disconnect_user(user_id)
     except Exception as e:
         print(f"[Admin] Ошибка при сбросе Remote Connect для user {user_id}: {e}")
 

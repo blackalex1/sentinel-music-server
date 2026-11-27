@@ -3,8 +3,8 @@
  * Запрашивает активные плагины с сервера (/api/plugins)
  * и монтирует их скрипты и стили без хардкода в ядре.
  */
-import { apiFetch } from './api.js';
-import { Sentinel } from './pluginConnector.js';
+import { apiFetch } from '../api.js';
+import { Sentinel } from '../pluginConnector.js';
 
 const loadedPlugins = new Map();
 

@@ -2,7 +2,7 @@
  * Модуль экрана «Плейлисты» (Сетка плейлистов пользователя).
  */
 
-import { icon } from '../../icons.js';
+import { icon } from '../../core/icons.js';
 
 export function renderPlaylistsView() {
   return `

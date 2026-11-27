@@ -4,7 +4,7 @@
  * динамическими звуковыми импульсами, переключателями настроения и частоты открытий.
  */
 
-import { icon } from '../../icons.js';
+import { icon } from '../../core/icons.js';
 
 export function renderStreamView() {
   return `

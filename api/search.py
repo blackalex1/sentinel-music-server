@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from database.db import get_db
 from database.models import User
 from database.search_index import search_tracks
-from core.security import get_current_user
+from api.deps import get_current_user
 
 router = APIRouter(tags=["Поиск треков"])
 

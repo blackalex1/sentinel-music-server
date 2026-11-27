@@ -3,7 +3,7 @@
  * Оснащен векторными SVG-иконками Sentinel Design System и модульными стилями.
  */
 
-import { icon } from '../../icons.js';
+import { icon } from '../../core/icons.js';
 
 export function renderUploadTracksModal() {
   return `
