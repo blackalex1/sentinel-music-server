@@ -43,6 +43,32 @@ def test_playlist_crud_lifecycle(client, auth_headers, sample_track):
     assert detail["tracks"][0]["id"] == sample_track.id
     assert detail["tracks"][0]["title"] == "Test Song"
 
+    # 4.1. Переименование плейлиста (PATCH и PUT) и валидация названия
+    rename_res = client.patch(f"/api/playlists/{playlist_id}", headers=auth_headers, json={
+        "title": "  Классика Рока  "
+    })
+    assert rename_res.status_code == 200
+    renamed = rename_res.json()
+    assert renamed["status"] == "updated"
+    assert renamed["id"] == playlist_id
+    assert renamed["playlist_id"] == playlist_id
+    assert renamed["title"] == "Классика Рока"
+
+    detail_after_patch = client.get(f"/api/playlists/{playlist_id}", headers=auth_headers).json()
+    assert detail_after_patch["title"] == "Классика Рока"
+
+    put_res = client.put(f"/api/playlists/{playlist_id}", headers=auth_headers, json={
+        "title": "Рок Коллекция",
+        "description": "Обновлённое описание"
+    })
+    assert put_res.status_code == 200
+    assert put_res.json()["title"] == "Рок Коллекция"
+    assert put_res.json()["description"] == "Обновлённое описание"
+
+    assert client.patch(f"/api/playlists/{playlist_id}", headers=auth_headers, json={"title": "   "}).status_code == 400
+    assert client.patch(f"/api/playlists/{playlist_id}", headers=auth_headers, json={"title": "stream"}).status_code == 400
+    assert client.patch(f"/api/playlists/{playlist_id}", headers=auth_headers, json={}).status_code == 400
+
     # 5. Удаление трека из плейлиста
     del_track_res = client.delete(f"/api/playlists/{playlist_id}/tracks/{sample_track.id}", headers=auth_headers)
     assert del_track_res.status_code == 200
@@ -64,6 +90,8 @@ def test_playlist_crud_lifecycle(client, auth_headers, sample_track):
 def test_playlist_error_cases(client, auth_headers):
     """Проверяет обработку ошибок 404 для несуществующих плейлистов и треков."""
     assert client.get("/api/playlists/99999", headers=auth_headers).status_code == 404
+    assert client.patch("/api/playlists/99999", json={"title": "Ghost"}, headers=auth_headers).status_code == 404
+    assert client.put("/api/playlists/99999", json={"title": "Ghost"}, headers=auth_headers).status_code == 404
     assert client.post("/api/playlists/99999/tracks", json={"track_id": 1}, headers=auth_headers).status_code == 404
     assert client.delete("/api/playlists/99999/tracks/1", headers=auth_headers).status_code == 404
     assert client.delete("/api/playlists/99999", headers=auth_headers).status_code == 404

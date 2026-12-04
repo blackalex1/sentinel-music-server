@@ -16,7 +16,7 @@ from plugin_system.ingestion.cleaner import (
     generate_candidate_queries,
     score_candidate_match
 )
-from plugin_system.ingestion.http import PoliteSession
+from plugin_system.ingestion.http import PoliteSession, download_limited_bytes
 from plugin_system.ingestion.storage import (
     sanitize_filename,
     resolve_target_path,
@@ -35,6 +35,7 @@ __all__ = [
     "generate_candidate_queries",
     "score_candidate_match",
     "PoliteSession",
+    "download_limited_bytes",
     "sanitize_filename",
     "resolve_target_path",
     "apply_id3_tags",

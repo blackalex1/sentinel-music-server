@@ -1,5 +1,8 @@
 import os
 import sys
+import atexit
+import shutil
+import tempfile
 import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
@@ -10,23 +13,33 @@ SERVER_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if SERVER_DIR not in sys.path:
     sys.path.insert(0, SERVER_DIR)
 
+if "SENTINEL_TEST_DATA_DIR" not in os.environ:
+    os.environ["SENTINEL_TEST_DATA_DIR"] = tempfile.mkdtemp(prefix="sentinel_test_data_")
+if "SENTINEL_TEST_MUSIC_DIR" not in os.environ:
+    os.environ["SENTINEL_TEST_MUSIC_DIR"] = tempfile.mkdtemp(prefix="sentinel_test_music_")
+
+TEST_DATA_DIR = os.environ["SENTINEL_TEST_DATA_DIR"]
+TEST_MUSIC_DIR = os.environ["SENTINEL_TEST_MUSIC_DIR"]
+os.environ["DATA_DIR"] = TEST_DATA_DIR
+os.environ["MUSIC_DIR"] = TEST_MUSIC_DIR
+
+from core.config import settings
+settings.AUTO_GENERATE_ADMIN = False
+settings.WATCHDOG_ENABLED = False
+settings.DATA_DIR = TEST_DATA_DIR
+settings.MUSIC_DIR = TEST_MUSIC_DIR
+
 from database.db import Base, get_db
 from database.models import User, SessionToken, Track
 from database.search_index import init_search_index
 from database.vector_index import init_vector_index
-from core.config import settings
 from core.security import hash_password, generate_session_token
 from main import app
 
-import tempfile
-
-# Для тестов отключаем автогенерацию и фоновые процессы, взаимодействующие с сервером
-settings.AUTO_GENERATE_ADMIN = False
-settings.WATCHDOG_ENABLED = False
-TEST_DATA_DIR = tempfile.mkdtemp(prefix="sentinel_test_data_")
-settings.DATA_DIR = TEST_DATA_DIR
-TEST_MUSIC_DIR = tempfile.mkdtemp(prefix="sentinel_test_music_")
-settings.MUSIC_DIR = TEST_MUSIC_DIR
+import database.db as _db_mod
+import api.remote as _remote_mod
+import api.tracks as _tracks_mod
+import recommendations.analyzer as _analyzer_mod
 
 # Защита от запуска фоновых воркеров во время тестов
 from recommendations.buffer_manager import discovery_buffer_manager
@@ -35,37 +48,56 @@ discovery_buffer_manager.start_worker = lambda: None
 from streaming.watcher import music_watcher
 music_watcher.start = lambda *args, **kwargs: False
 
-# Тестовая база данных (изолированная тестовая БД)
+# Тестовая база данных (синглтон на весь процесс pytest, даже при import tests.conftest)
 _base_db = os.getenv("DATABASE_URL")
 if _base_db and "music_db" in _base_db:
     _default_test_url = _base_db.replace("music_db", "music_test_db")
 elif _base_db:
     _default_test_url = _base_db
 else:
-    _default_test_url = "sqlite:///./data/test_music.db"
+    _default_test_url = f"sqlite:///{os.path.join(TEST_DATA_DIR, 'test_music.db')}"
 
 TEST_DB_URL = os.getenv("TEST_DATABASE_URL", _default_test_url)
-test_engine = create_engine(
-    TEST_DB_URL,
-    pool_pre_ping=True if not TEST_DB_URL.startswith("sqlite") else False
-)
 
-@event.listens_for(test_engine, "connect")
-def _set_sqlite_unicode_lower(dbapi_connection, connection_record):
-    if hasattr(dbapi_connection, "create_function"):
+if getattr(_db_mod, "_SENTINEL_TEST_ENGINE", None) is None:
+    _engine = create_engine(
+        TEST_DB_URL,
+        connect_args={"check_same_thread": False} if TEST_DB_URL.startswith("sqlite") else {},
+        pool_pre_ping=True if not TEST_DB_URL.startswith("sqlite") else False
+    )
+
+    @event.listens_for(_engine, "connect")
+    def _set_sqlite_unicode_lower(dbapi_connection, connection_record):
+        if hasattr(dbapi_connection, "create_function"):
+            try:
+                dbapi_connection.create_function("lower", 1, lambda s: s.lower() if s is not None else None)
+            except Exception:
+                pass
+
+    _session_cls = sessionmaker(autocommit=False, autoflush=False, bind=_engine)
+    _db_mod._SENTINEL_TEST_ENGINE = _engine
+    _db_mod._SENTINEL_TEST_SESSION_LOCAL = _session_cls
+    # Перенастраиваем исходный sessionmaker на тестовый engine для всех модулей,
+    # которые импортировали SessionLocal через `from database.db import SessionLocal`.
+    _db_mod.SessionLocal.configure(bind=_engine)
+    _db_mod.engine = _engine
+    _db_mod.SessionLocal = _session_cls
+    _remote_mod.SessionLocal = _session_cls
+    _tracks_mod.SessionLocal = _session_cls
+    _analyzer_mod.SessionLocal = _session_cls
+
+    def _cleanup_test_dirs():
         try:
-            dbapi_connection.create_function("lower", 1, lambda s: s.lower() if s is not None else None)
+            _engine.dispose()
         except Exception:
             pass
+        shutil.rmtree(TEST_DATA_DIR, ignore_errors=True)
+        shutil.rmtree(TEST_MUSIC_DIR, ignore_errors=True)
 
-TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+    atexit.register(_cleanup_test_dirs)
 
-import database.db as _db_mod
-import api.remote as _remote_mod
-import api.tracks as _tracks_mod
-_db_mod.SessionLocal = TestingSessionLocal
-_remote_mod.SessionLocal = TestingSessionLocal
-_tracks_mod.SessionLocal = TestingSessionLocal
+test_engine = _db_mod._SENTINEL_TEST_ENGINE
+TestingSessionLocal = _db_mod._SENTINEL_TEST_SESSION_LOCAL
 
 
 
@@ -103,7 +135,7 @@ def setup_test_database():
         with test_engine.connect() as conn:
             if test_engine.dialect.name == "postgresql":
                 conn.exec_driver_sql("""
-                    TRUNCATE TABLE play_history, user_reactions, playlist_tracks, playlists, session_tokens, users, tracks CASCADE;
+                    TRUNCATE TABLE user_devices, play_history, user_reactions, playlist_tracks, playlists, session_tokens, users, tracks CASCADE;
                 """)
                 conn.commit()
             else:
@@ -125,7 +157,7 @@ def db_session():
         with test_engine.connect() as conn:
             if test_engine.dialect.name == "postgresql":
                 conn.exec_driver_sql("""
-                    TRUNCATE TABLE play_history, user_reactions, playlist_tracks, playlists, session_tokens, users, tracks CASCADE;
+                    TRUNCATE TABLE user_devices, play_history, user_reactions, playlist_tracks, playlists, session_tokens, users, tracks CASCADE;
                 """)
                 conn.commit()
             else:
@@ -190,10 +222,15 @@ def auth_headers(auth_user_and_token):
 
 
 @pytest.fixture(scope="function")
-def sample_track(db_session, tmp_path):
-    """Создает тестовый аудиофайл и запись трека в БД."""
-    dummy_audio = tmp_path / "test_song.mp3"
-    dummy_audio.write_bytes(b"ID3" + b"\x00" * 1024)  # 1 КБ фиктивного аудио
+def sample_track(db_session):
+    """Создает тестовый аудиофайл внутри активного каталога MUSIC_DIR и запись трека в БД."""
+    import uuid
+    music_dir = os.path.abspath(settings.MUSIC_DIR)
+    os.makedirs(music_dir, exist_ok=True)
+    stem = f"test_song_{uuid.uuid4().hex[:8]}"
+    dummy_audio = os.path.join(music_dir, f"{stem}.mp3")
+    with open(dummy_audio, "wb") as f:
+        f.write(b"ID3" + b"\x00" * 1024)  # 1 КБ фиктивного аудио
 
     track = Track(
         title="Test Song",
@@ -204,9 +241,16 @@ def sample_track(db_session, tmp_path):
         audio_format="mp3",
         bitrate=320,
         file_size=1027,
-        file_path=str(dummy_audio)
+        file_path=dummy_audio
     )
     db_session.add(track)
     db_session.commit()
     db_session.refresh(track)
-    return track
+    yield track
+
+    for p in (dummy_audio, os.path.join(music_dir, f"{stem}.lrc")):
+        try:
+            if os.path.exists(p):
+                os.remove(p)
+        except Exception:
+            pass

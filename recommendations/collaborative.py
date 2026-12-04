@@ -1,25 +1,22 @@
 import os
 import time
-import base64
 import urllib.parse
 from typing import List, Dict, Any, Optional
 import requests
 from core.config import settings
 
 
-_COLLAB_API_BASE = base64.b64decode("aHR0cHM6Ly93cy5hdWRpb3Njcm9iYmxlci5jb20vMi4wLw==").decode("utf-8")
-_DEFAULT_CLIENT_KEY = base64.b64decode("OTM3NGJhNDBkZDMzYmM5N2QxYTBmYjQyNzE2N2ViYzE=").decode("utf-8")
+COLLAB_API_BASE = os.getenv("CROWD_GRAPH_API_URL", "https://ws.audioscrobbler.com/2.0/")
 
 
 class CollaborativeGraphClient:
     """
     Клиент глобального коллаборативного графа музыкальных ассоциаций (Crowdsourced Collaborative Graph).
-    Использует статистику сотен миллионов прослушиваний для выявления точных связей между композициями
-    и извлечения микрожанровых маркеров.
+    Использует статистику прослушиваний при наличии настроенного CROWD_GRAPH_API_KEY.
     """
 
     def __init__(self, api_key: Optional[str] = None):
-        self.api_key = api_key or settings.CROWD_GRAPH_API_KEY or _DEFAULT_CLIENT_KEY
+        self.api_key = (api_key or settings.CROWD_GRAPH_API_KEY or os.getenv("CROWD_GRAPH_API_KEY", "")).strip()
         self._failure_count = 0
         self._circuit_open_until = 0.0
         self._headers = {"User-Agent": "SentinelMusicEcosystem/2.0 (AudienceGraphClient)"}
@@ -41,7 +38,7 @@ class CollaborativeGraphClient:
         Возвращает список треков-близнецов на основе глобального коллаборативного графа.
         Каждый элемент содержит: artist, title, match (0.0 - 1.0).
         """
-        if not artist or not title or self._is_circuit_open():
+        if not self.api_key or not artist or not title or self._is_circuit_open():
             return []
 
         try:
@@ -54,7 +51,7 @@ class CollaborativeGraphClient:
                 "limit": max(1, min(limit, 30)),
                 "autocorrect": "1"
             }
-            url = f"{_COLLAB_API_BASE}?{urllib.parse.urlencode(params)}"
+            url = f"{COLLAB_API_BASE}?{urllib.parse.urlencode(params)}"
             resp = requests.get(url, headers=self._headers, timeout=3.5)
 
             if resp.status_code != 200:
@@ -104,7 +101,7 @@ class CollaborativeGraphClient:
         """
         Извлекает микрожанровые и стилистические теги исполнителя из графа.
         """
-        if not artist or self._is_circuit_open():
+        if not self.api_key or not artist or self._is_circuit_open():
             return []
 
         try:
@@ -115,7 +112,7 @@ class CollaborativeGraphClient:
                 "format": "json",
                 "autocorrect": "1"
             }
-            url = f"{_COLLAB_API_BASE}?{urllib.parse.urlencode(params)}"
+            url = f"{COLLAB_API_BASE}?{urllib.parse.urlencode(params)}"
             resp = requests.get(url, headers=self._headers, timeout=3.0)
 
             if resp.status_code != 200:

@@ -24,6 +24,7 @@ import {
   openPlaylistDetails,
   renderPlaylistsGrid,
   renderSidebarPlaylists,
+  promptRenamePlaylist,
   initPlaylistsUI
 } from './ui/playlists.js';
 import {
@@ -86,6 +87,7 @@ export {
   openPlaylistDetails,
   renderPlaylistsGrid,
   renderSidebarPlaylists,
+  promptRenamePlaylist,
   setupPlayerControls,
   updatePlayerReactionsUI,
   setupUserPill,

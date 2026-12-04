@@ -8,6 +8,7 @@
 
 import { state, updateState } from '../core/state.js';
 import { getApiBase, getAuthToken, isTauri } from '../config.js';
+import { fetchWsTicket } from '../api.js';
 import { audioFx } from '../audioFx.js';
 
 let ws = null;
@@ -15,6 +16,7 @@ let reconnectTimer = null;
 let pingIntervalTimer = null;
 let lastProgressBroadcast = 0;
 let isConnected = false;
+let isConnecting = false;
 let isApplyingRemoteState = false;
 
 /**
@@ -251,11 +253,25 @@ export function updateDeviceIndicatorsUI() {
 /**
  * Инициализирует WebSocket-подключение Sentinel Connect.
  */
-export function initRemoteConnect() {
+export async function initRemoteConnect() {
   const token = getAuthToken();
   if (!token) return;
 
-  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+  if (isConnecting || (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING))) {
+    return;
+  }
+
+  isConnecting = true;
+  let ticket = '';
+  try {
+    ticket = await fetchWsTicket();
+  } catch (_) {
+    ticket = '';
+  }
+
+  if (!ticket) {
+    isConnecting = false;
+    scheduleReconnect();
     return;
   }
 
@@ -264,12 +280,13 @@ export function initRemoteConnect() {
 
   const base = getApiBase().replace(/\/+$/, '');
   let wsUrl = base.replace(/^http:/, 'ws:').replace(/^https:/, 'wss:');
-  wsUrl += `/api/remote/ws?token=${encodeURIComponent(token)}&device_id=${encodeURIComponent(deviceId)}&device_name=${encodeURIComponent(deviceName)}&device_type=hybrid`;
+  wsUrl += `/api/remote/ws?ticket=${encodeURIComponent(ticket)}&device_id=${encodeURIComponent(deviceId)}&device_name=${encodeURIComponent(deviceName)}&device_type=hybrid`;
 
   try {
     ws = new WebSocket(wsUrl);
 
     ws.onopen = () => {
+      isConnecting = false;
       isConnected = true;
       console.log('[Sentinel Connect] Подключено к серверу как hybrid:', deviceName, deviceId);
       updateConnectIndicatorUI(true);
@@ -325,6 +342,7 @@ export function initRemoteConnect() {
     };
 
     ws.onclose = () => {
+      isConnecting = false;
       isConnected = false;
       if (pingIntervalTimer) {
         clearInterval(pingIntervalTimer);
@@ -339,6 +357,7 @@ export function initRemoteConnect() {
       try { ws.close(); } catch (_) {}
     };
   } catch (e) {
+    isConnecting = false;
     console.error('[Sentinel Connect] Не удалось открыть WebSocket:', e);
     scheduleReconnect();
   }

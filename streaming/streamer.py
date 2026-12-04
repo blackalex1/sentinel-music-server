@@ -59,13 +59,19 @@ def clear_active_streams():
         _ACTIVE_STREAMS.clear()
 
 
-def schedule_delayed_removal(path: str, delay_seconds: float = 180.0):
+def schedule_delayed_removal(path: str, delay_seconds: float = 180.0, track_id: int | None = None):
     """
     Безопасно удаляет устаревший файл после истечения таймера (когда клиент завершит стриминг).
     Исключает сбои воспроизведения на Windows (WinError 32) и разрывы HTTP Range.
     """
+    from core.security import is_safe_track_file_path
+
     def _delayed():
         try:
+            if not is_safe_track_file_path(path):
+                return
+            if track_id is not None and is_track_streaming(track_id, file_path=path):
+                return
             if os.path.exists(path):
                 os.remove(path)
                 print(f"[DelayedRemoval] Отложенный аудиофайл успешно удален: {path}")

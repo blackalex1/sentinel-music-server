@@ -44,7 +44,6 @@ fi
 
 # Настройка безопасной рабочей директории Git и неинтерактивной аутентификации
 git config --global --add safe.directory "$SCRIPT_DIR" 2>/dev/null || true
-git config --global --add safe.directory "*" 2>/dev/null || true
 export GIT_TERMINAL_PROMPT=0
 export GIT_ASKPASS=""
 
@@ -104,16 +103,16 @@ display_changelog() {
     fi
 
     local current_head
-    current_head=$(git -c "safe.directory=*" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+    current_head=$(git -c "safe.directory=$SCRIPT_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")
 
     if [ -n "$from_commit" ] && [ -n "$to_commit" ] && [ "$from_commit" != "$to_commit" ]; then
         echo -e "\n  ${CYAN}📝 Список коммитов (${BOLD}${from_commit:0:7} → ${to_commit:0:7}${RESET}${CYAN}):${RESET}"
-        git -c "safe.directory=*" log --pretty=format:"    • ${YELLOW}${BOLD}%h${RESET} %s ${DIM}(%cr)${RESET}" "${from_commit}..${to_commit}"
+        git -c "safe.directory=$SCRIPT_DIR" log --pretty=format:"    • ${YELLOW}${BOLD}%h${RESET} %s ${DIM}(%cr)${RESET}" "${from_commit}..${to_commit}"
         echo ""
 
         echo -e "\n  ${WHITE}${BOLD}📊 Статистика изменений файлов (${GREEN}+${RESET}/${RED}-${RESET}):${RESET}"
         local diff_stat
-        diff_stat=$(git -c "safe.directory=*" diff --stat --color=always "${from_commit}..${to_commit}" 2>/dev/null || true)
+        diff_stat=$(git -c "safe.directory=$SCRIPT_DIR" diff --stat --color=always "${from_commit}..${to_commit}" 2>/dev/null || true)
         if [ -n "$diff_stat" ]; then
             echo "$diff_stat" | sed 's/^/    /'
         else
@@ -125,13 +124,13 @@ display_changelog() {
         local total_diff_lines=0
         if [ "$force_diff" -eq 1 ]; then
             echo -e "  ${CYAN}📄 Детализированный diff измененных строк:${RESET}"
-            git -c "safe.directory=*" diff -U2 --color=always "${from_commit}..${to_commit}" | sed 's/^/    /'
+            git -c "safe.directory=$SCRIPT_DIR" diff -U2 --color=always "${from_commit}..${to_commit}" | sed 's/^/    /'
             echo ""
         else
-            total_diff_lines=$(git -c "safe.directory=*" diff --numstat "${from_commit}..${to_commit}" 2>/dev/null | awk '{s+=$1+$2} END {print s+0}')
+            total_diff_lines=$(git -c "safe.directory=$SCRIPT_DIR" diff --numstat "${from_commit}..${to_commit}" 2>/dev/null | awk '{s+=$1+$2} END {print s+0}')
             if [ "$total_diff_lines" -gt 0 ] && [ "$total_diff_lines" -le 100 ]; then
                 echo -e "  ${CYAN}📄 Детализированный diff строк (до 100 измененных строк):${RESET}"
-                git -c "safe.directory=*" diff -U1 --color=always "${from_commit}..${to_commit}" | sed 's/^/    /'
+                git -c "safe.directory=$SCRIPT_DIR" diff -U1 --color=always "${from_commit}..${to_commit}" | sed 's/^/    /'
                 echo ""
             elif [ "$total_diff_lines" -gt 100 ]; then
                 echo -e "  ${DIM}💡 Изменено строк: $total_diff_lines. Чтобы увидеть полный построчный diff, запустите: ./update.sh --diff${RESET}\n"
@@ -139,18 +138,18 @@ display_changelog() {
         fi
     else
         echo -e "\n  ${CYAN}📝 Недавние коммиты (текущая версия: ${BOLD}${current_head}${RESET}${CYAN}):${RESET}"
-        git -c "safe.directory=*" log -n 3 --pretty=format:"    • ${YELLOW}${BOLD}%h${RESET} %s ${DIM}(%cr)${RESET}"
+        git -c "safe.directory=$SCRIPT_DIR" log -n 3 --pretty=format:"    • ${YELLOW}${BOLD}%h${RESET} %s ${DIM}(%cr)${RESET}"
         echo ""
         echo -e "\n  ${WHITE}${BOLD}📊 Статистика последнего коммита (${GREEN}+${RESET}/${RED}-${RESET}):${RESET}"
         local last_stat
-        last_stat=$(git -c "safe.directory=*" show --stat --color=always --format= HEAD 2>/dev/null || true)
+        last_stat=$(git -c "safe.directory=$SCRIPT_DIR" show --stat --color=always --format= HEAD 2>/dev/null || true)
         if [ -n "$last_stat" ]; then
             echo "$last_stat" | sed 's/^/    /'
         fi
         echo ""
         if [ "$force_diff" -eq 1 ]; then
             echo -e "  ${CYAN}📄 Построчный diff последнего коммита:${RESET}"
-            git -c "safe.directory=*" show -U2 --color=always --format= HEAD 2>/dev/null | sed 's/^/    /'
+            git -c "safe.directory=$SCRIPT_DIR" show -U2 --color=always --format= HEAD 2>/dev/null | sed 's/^/    /'
             echo ""
         fi
     fi
@@ -189,18 +188,13 @@ pull_updates() {
         fi
     fi
 
-    # Резервные проверенные зеркала при сбоях
-    if [ "$fetch_success" -ne 1 ]; then
-        echo -e "  ${YELLOW}⚠️ Официальный GitHub недоступен (таймаут или сетевая блокировка).${RESET}"
-        echo -e "  ${CYAN}🔄 Подключение через проверенные зеркала...${RESET}"
-
-        local mirrors=(
-            "https://ghfast.top/https://github.com/${repo_path}.git"
-            "https://gh-proxy.com/https://github.com/${repo_path}.git"
-            "https://githubproxy.cc/https://github.com/${repo_path}.git"
-        )
-
+    # Резервные зеркала только при явной настройке через SENTINEL_UPDATE_MIRRORS
+    if [ "$fetch_success" -ne 1 ] && [ -n "${SENTINEL_UPDATE_MIRRORS:-}" ]; then
+        echo -e "  ${YELLOW}⚠️ Официальный GitHub недоступен. Проверка настроенных зеркал...${RESET}"
+        IFS=',' read -ra mirrors <<< "$SENTINEL_UPDATE_MIRRORS"
         for mirror in "${mirrors[@]}"; do
+            mirror=$(echo "$mirror" | xargs)
+            [ -z "$mirror" ] && continue
             local host
             host=$(echo "$mirror" | sed -E 's#https?://([^/]+)/.*#\1#')
             echo "   -> Проверка зеркала: $host ..."
@@ -328,16 +322,24 @@ if [ "$WATCH_MODE" -eq 1 ]; then
 fi
 
 # Нормализация прав на тома данных для non-root контейнера (UID 1000)
-if [ -d "data" ] || [ -d "plugins" ]; then
-    sudo chmod -R a+rwX data plugins 2>/dev/null || chmod -R a+rwX data plugins 2>/dev/null || true
+if [ -d "data" ]; then
+    sudo chown -R 1000:1000 data 2>/dev/null || true
+    sudo chmod -R u+rwX,g+rwX,o-rwx data 2>/dev/null || chmod -R u+rwX,g+rwX,o-rwx data 2>/dev/null || true
+fi
+if [ -d "plugins" ]; then
+    sudo chmod -R u+rwX,go+rX,go-w plugins 2>/dev/null || chmod -R u+rwX,go+rX,go-w plugins 2>/dev/null || true
 fi
 
 # Скачивание и применение изменений из репозитория
 pull_updates "main"
 
 # Повторная нормализация прав на тома после обновления файлов
-if [ -d "data" ] || [ -d "plugins" ]; then
-    sudo chmod -R a+rwX data plugins 2>/dev/null || chmod -R a+rwX data plugins 2>/dev/null || true
+if [ -d "data" ]; then
+    sudo chown -R 1000:1000 data 2>/dev/null || true
+    sudo chmod -R u+rwX,g+rwX,o-rwx data 2>/dev/null || chmod -R u+rwX,g+rwX,o-rwx data 2>/dev/null || true
+fi
+if [ -d "plugins" ]; then
+    sudo chmod -R u+rwX,go+rX,go-w plugins 2>/dev/null || chmod -R u+rwX,go+rX,go-w plugins 2>/dev/null || true
 fi
 
 # Бесшовная пересборка и запуск контейнеров

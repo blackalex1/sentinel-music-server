@@ -72,6 +72,30 @@ def is_pgvector_active(db: Session) -> bool:
     return False
 
 
+def sync_track_embedding_vec(db: Session, track: Track) -> None:
+    """Синхронизирует embedding_vec pgvector для одного трека после анализа/обновления."""
+    if not is_pgvector_active(db) or not track or not track.embedding_json:
+        return
+    vec = deserialize_vector(track.embedding_json)
+    if not vec or len(vec) != 16:
+        return
+    vec_str = "[" + ",".join(str(round(x, 4)) for x in vec) + "]"
+    sp = None
+    try:
+        sp = db.begin_nested()
+        db.execute(
+            text("UPDATE tracks SET embedding_vec = CAST(:vec AS vector) WHERE id = :tid"),
+            {"vec": vec_str, "tid": track.id},
+        )
+        sp.commit()
+    except Exception:
+        if sp:
+            try:
+                sp.rollback()
+            except Exception:
+                pass
+
+
 def find_nearest_tracks(
     db: Session,
     target_vector: List[float],
@@ -89,37 +113,37 @@ def find_nearest_tracks(
 
     exclude_set = exclude_ids or set()
 
-    # 1. Аппаратный поиск через pgvector (PostgreSQL)
+    # 1. Аппаратный поиск через pgvector (PostgreSQL), фильтр настроения до LIMIT
     if is_pgvector_active(db):
         sp = None
         try:
             sp = db.begin_nested()
             vec_str = "[" + ",".join(str(round(x, 4)) for x in target_vector) + "]"
-            raw_sql = """
-                SELECT id FROM tracks
-                WHERE is_discovery = false
-                  AND embedding_vec IS NOT NULL
-            """
-            params = {"vec": vec_str, "lim": max(10, limit * 2)}
-            safe_ints = [int(x) for x in exclude_set if isinstance(x, (int, str)) and str(x).lstrip('-').isdigit()]
+            pg_q = db.query(Track.id).filter(
+                Track.is_discovery == False,
+                text("embedding_vec IS NOT NULL"),
+            )
+            safe_ints = [int(x) for x in exclude_set if isinstance(x, (int, str)) and str(x).lstrip("-").isdigit()]
             if safe_ints:
-                raw_sql += f" AND id NOT IN ({','.join(str(i) for i in safe_ints)})"
+                pg_q = pg_q.filter(~Track.id.in_(safe_ints))
+            if mood and mood not in ("default", "all"):
+                pg_q = apply_mood_filter(pg_q, mood)
 
-            raw_sql += " ORDER BY embedding_vec <=> CAST(:vec AS vector) LIMIT :lim"
-
-            rows = db.execute(text(raw_sql), params).fetchall()
-            found_ids = [r[0] for r in rows]
+            found_ids = [
+                r[0]
+                for r in pg_q.order_by(text("embedding_vec <=> CAST(:vec AS vector)"))
+                .params(vec=vec_str)
+                .limit(limit)
+                .all()
+            ]
             sp.commit()
             if found_ids:
-                q = db.query(Track).filter(Track.id.in_(found_ids))
-                if mood and mood not in ("default", "all"):
-                    q = apply_mood_filter(q, mood)
-                tracks = q.all()
-                # Сортируем обратно по порядку схожести
+                tracks = db.query(Track).filter(Track.id.in_(found_ids)).all()
                 id_map = {t.id: t for t in tracks}
                 ordered = [id_map[tid] for tid in found_ids if tid in id_map]
                 if ordered:
                     return ordered[:limit]
+            return []
         except Exception:
             if sp:
                 try:
@@ -138,7 +162,7 @@ def find_nearest_tracks(
     if mood and mood not in ("default", "all"):
         query = apply_mood_filter(query, mood)
 
-    pool = query.limit(200).all()
+    pool = query.limit(500).all()
     if not pool:
         return []
 

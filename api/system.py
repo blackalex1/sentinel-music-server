@@ -3,7 +3,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from core.config import settings
+from core.config import get_music_dir
 from database.db import get_db
 from database.models import User, Track
 from streaming.scanner import scan_directory
@@ -26,7 +26,7 @@ def validate_music_directory(music_path: Optional[str]) -> str:
     Защищает от Path Traversal и сканирования критических системных каталогов ОС.
     """
     if not music_path or not str(music_path).strip():
-        return os.path.abspath(settings.MUSIC_DIR)
+        return os.path.abspath(get_music_dir())
 
     raw_path = str(music_path).strip()
     if "\x00" in raw_path or ".." in raw_path:
@@ -92,7 +92,7 @@ def trigger_scan(
 
 
 @router.get("/plugins")
-def list_plugins(current_user: Optional[User] = Depends(get_current_user_optional)):
+def list_plugins(current_user: User = Depends(get_current_user)):
     """Возвращает список активных подключенных плагинов расширения."""
     return plugin_manager.list_plugins()
 
@@ -113,7 +113,7 @@ async def request_external_import(
 
 @router.get("/watcher")
 def get_watcher_status(
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """Возвращает текущее состояние фонового сервиса Watchdog автосканирования."""
@@ -145,10 +145,8 @@ def stop_watcher(
     return {"status": "stopped", "details": music_watcher.status()}
 
 
-class SslGenerateRequest:
-    pass
-
 from pydantic import BaseModel
+
 
 class SslRequest(BaseModel):
     domain: str
@@ -223,7 +221,7 @@ async def generate_ssl_certificate(
 @router.get("/version")
 @router.get("/system/version")
 def get_system_version_info(
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     """Возвращает информацию о версии сервера и поддержке автоматического обновления."""
     from core.updater import get_version_info

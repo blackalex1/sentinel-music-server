@@ -91,10 +91,9 @@ def test_me_and_logout_flow(client):
     assert res_header.status_code == 200
     assert res_header.json()["username"] == "carol"
 
-    # Доступ через query параметр ?token= -> 200 (для стриминга)
+    # Прямая передача ?token= в URL запрещена -> 401
     res_query = client.get(f"/api/auth/me?token={token}")
-    assert res_query.status_code == 200
-    assert res_query.json()["username"] == "carol"
+    assert res_query.status_code == 401
 
     # Выход из системы
     logout_res = client.post("/api/auth/logout", headers={"Authorization": f"Bearer {token}"})
@@ -105,13 +104,8 @@ def test_me_and_logout_flow(client):
 
 
 def test_qr_hosts_and_code(client):
-    # Hosts доступен даже без авторизации
-    res_hosts = client.get("/api/auth/qr/hosts")
-    assert res_hosts.status_code == 200
-    hosts_data = res_hosts.json()
-    assert "lan_url" in hosts_data
-    assert "emulator_url" not in hosts_data
-    assert "localhost_url" not in hosts_data
+    # Hosts требует авторизации
+    assert client.get("/api/auth/qr/hosts").status_code == 401
 
     # Генерация QR без токена -> 401
     assert client.get("/api/auth/qr/code").status_code == 401
@@ -119,6 +113,13 @@ def test_qr_hosts_and_code(client):
     # Регистрируем пользователя
     reg = client.post("/api/auth/register", json={"username": "qr_tester", "password": "secure_qr_pass"})
     token = reg.json()["token"]
+
+    res_hosts = client.get("/api/auth/qr/hosts", headers={"Authorization": f"Bearer {token}"})
+    assert res_hosts.status_code == 200
+    hosts_data = res_hosts.json()
+    assert "lan_url" in hosts_data
+    assert "emulator_url" not in hosts_data
+    assert "localhost_url" not in hosts_data
 
     # Генерация QR с авторизацией
     res_qr = client.get("/api/auth/qr/code", headers={"Authorization": f"Bearer {token}"})
@@ -142,32 +143,28 @@ def test_qr_hosts_and_code(client):
 
 
 def test_qr_image_endpoint(client):
-    # Прямой запрос изображения с данными data=...
-    res_raw = client.get("/api/auth/qr/image?data=hello_sentinel")
+    # Без авторизации генерация QR запрещена -> 401
+    assert client.get("/api/auth/qr/image?data=hello_sentinel").status_code == 401
+    assert client.get("/api/auth/qr/image").status_code == 401
+
+    reg = client.post("/api/auth/register", json={"username": "img_tester", "password": "secure_pass_img"})
+    token = reg.json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Авторизованный запрос изображения с данными data=...
+    res_raw = client.get("/api/auth/qr/image?data=hello_sentinel", headers=headers)
     assert res_raw.status_code == 200
     assert res_raw.headers["content-type"] == "image/png"
     assert res_raw.content.startswith(b"\x89PNG")
 
-    # Без параметров -> 400
-    assert client.get("/api/auth/qr/image").status_code == 400
-
-    # С токеном
-    reg = client.post("/api/auth/register", json={"username": "img_tester", "password": "secure_pass_img"})
-    token = reg.json()["token"]
-
-    res_token_img = client.get(f"/api/auth/qr/image?token={token}")
-    assert res_token_img.status_code == 200
-    assert res_token_img.headers["content-type"] == "image/png"
-    assert res_token_img.content.startswith(b"\x89PNG")
-
-    # С токеном через Authorization header
-    res_header_img = client.get("/api/auth/qr/image", headers={"Authorization": f"Bearer {token}"})
+    # Авторизованный запрос без data=... строит QR текущей сессии
+    res_header_img = client.get("/api/auth/qr/image", headers=headers)
     assert res_header_img.status_code == 200
     assert res_header_img.content.startswith(b"\x89PNG")
 
-    # С недействительным токеном -> 401
-    res_bad_img = client.get("/api/auth/qr/image?token=invalid_token_xyz")
-    assert res_bad_img.status_code == 401
+    # Передача raw ?token= без Bearer отклоняется -> 401
+    assert client.get(f"/api/auth/qr/image?token={token}").status_code == 401
+    assert client.get("/api/auth/qr/image?token=invalid_token_xyz").status_code == 401
 
 
 def test_auth_ip_utilities():
@@ -198,8 +195,9 @@ def test_logout_with_query_token_and_qr_existing_session(client):
     assert res_qr.status_code == 200
     assert res_qr.json()["token"] == token
 
-    # Выход через query token ?token=
-    res_out = client.post(f"/api/auth/logout?token={token}")
+    # Выход по query-параметру ?token= запрещён -> 401; через Authorization работает
+    assert client.post(f"/api/auth/logout?token={token}").status_code == 401
+    res_out = client.post("/api/auth/logout", headers={"Authorization": f"Bearer {token}"})
     assert res_out.status_code == 200
 
     # Проверяем недействительность токена

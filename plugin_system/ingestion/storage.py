@@ -3,10 +3,15 @@
 """
 
 import os
+import re
 import time
 import json
 from typing import Optional, Tuple, Dict, Any
 from mutagen.id3 import ID3, TIT2, TPE1, TALB, APIC, ID3NoHeaderError
+
+from core.config import get_music_dir, get_data_dir
+
+SUPPORTED_DIRECT_AUDIO_EXTS = (".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac")
 
 
 def sanitize_filename(name: str) -> str:
@@ -14,6 +19,24 @@ def sanitize_filename(name: str) -> str:
     for ch in r'\/:*?"<>|':
         name = name.replace(ch, '_')
     return " ".join(name.split()).strip()
+
+
+def is_valid_audio_bytes(content: bytes) -> bool:
+    """Проверяет, что скачанный буфер является аудиофайлом, а не HTML/JSON-заглушкой."""
+    if not content or len(content) < 100000:
+        return False
+    head_stripped = content[:256].lstrip().lower()
+    if head_stripped.startswith((b"<!doctype", b"<html", b"<xml", b"{", b"[")):
+        return False
+    head = content[:4096]
+    if b"ID3" in head[:64] or head.startswith((b"fLaC", b"OggS", b"RIFF", b"FORM")):
+        return True
+    if len(head) >= 8 and head[4:8] == b"ftyp":
+        return True
+    for i in range(min(512, len(head) - 1)):
+        if head[i] == 0xFF and (head[i + 1] & 0xE0) == 0xE0:
+            return True
+    return False
 
 
 def resolve_target_path(
@@ -28,30 +51,26 @@ def resolve_target_path(
     Учитывает destination (может быть конкретным путем к файлу, подпапкой или пустым).
     Гарантирует защиту от Path Traversal и выхода за пределы фонотеки.
     """
-    base_music = os.path.realpath(os.path.abspath(music_dir or os.getenv("MUSIC_DIR") or "/music"))
-    fmt = fmt.lower().lstrip(".")
+    base_music = os.path.realpath(os.path.abspath(music_dir or get_music_dir()))
+    fmt = re.sub(r"[^a-z0-9]", "", fmt.lower().lstrip(".")) or "mp3"
 
-    if destination and (destination.endswith(f".{fmt}") or destination.endswith(".flac") or destination.endswith(".mp3")):
-        # Передан прямой целевой путь к файлу — проверяем безопасность пути
+    if destination and (destination.lower().endswith(f".{fmt}") or destination.lower().endswith(SUPPORTED_DIRECT_AUDIO_EXTS)):
         cand_path = os.path.realpath(os.path.abspath(destination))
         if cand_path == base_music or cand_path.startswith(base_music + os.sep):
             parent = os.path.dirname(cand_path)
             if parent:
                 os.makedirs(parent, exist_ok=True)
             return cand_path
-        # При попытке выхода за пределы фонотеки принудительно сохраняем имя файла внутри base_music
         safe_fn = sanitize_filename(os.path.basename(destination))
         return os.path.join(base_music, safe_fn)
 
     if destination:
-        # Передана подпапка (например, 'non-flac' или 'artist/album')
         cand_dir = os.path.realpath(os.path.abspath(os.path.join(base_music, destination)))
         if cand_dir == base_music or cand_dir.startswith(base_music + os.sep):
             target_dir = cand_dir
         else:
             target_dir = base_music
     else:
-        # По умолчанию: FLAC в корень фонотеки, MP3 в подпапку non-flac
         if fmt == "flac":
             target_dir = base_music
         else:
@@ -109,24 +128,32 @@ def save_audio_file(
     music_dir: Optional[str] = None
 ) -> Tuple[bool, str]:
     """
-    Сохраняет бинарный поток аудио в файл с записью ID3 тегов.
+    Атомарно сохраняет бинарный поток аудио в файл с проверкой сигнатуры и записью ID3 тегов.
     Возвращает: (успех, итоговый_путь_к_файлу)
     """
-    if not content or len(content) < 100000:
+    if not is_valid_audio_bytes(content):
         return False, ""
 
     target_path = resolve_target_path(artist, title, fmt=fmt, destination=destination, music_dir=music_dir)
     if os.path.exists(target_path) and not force_replace:
         return True, target_path
 
+    tmp_path = f"{target_path}.tmp"
     try:
-        with open(target_path, "wb") as f_out:
+        with open(tmp_path, "wb") as f_out:
             f_out.write(content)
+            f_out.flush()
+        os.replace(tmp_path, target_path)
 
         apply_id3_tags(target_path, title=title, artist=artist, album=album, cover_bytes=cover_bytes)
         return True, target_path
     except Exception as e:
         print(f"[Storage] Ошибка записи файла {target_path}: {e}")
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
         return False, ""
 
 
@@ -138,7 +165,11 @@ def log_audit_history(
     history_file: Optional[str] = None
 ) -> None:
     """Ведет постоянный журнал аудита найденных и скачанных треков."""
-    h_file = history_file or os.getenv("INGESTION_HISTORY_FILE") or "/app/data/discovered_tracks_history.json"
+    h_file = (
+        history_file
+        or os.getenv("INGESTION_HISTORY_FILE")
+        or os.path.join(get_data_dir(), "discovered_tracks_history.json")
+    )
     entry = {
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "artist": artist,

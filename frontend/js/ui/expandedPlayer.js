@@ -5,7 +5,7 @@
  */
 
 import { state, updateState, onStateChange } from '../core/state.js';
-import { getApiBase } from '../config.js';
+import { buildCoverUrl } from '../config.js';
 import {
   togglePlay,
   nextTrack,
@@ -243,7 +243,7 @@ function updateExpandedTrackInfo(track) {
   if (artistEl) artistEl.textContent = track.artist || 'Sentinel Music';
   if (albumEl) albumEl.textContent = track.album ? `Альбом: ${track.album}` : '';
 
-  const coverUrl = track.cover_url || (track.id && typeof track.id === 'number' && track.id > 0 ? `${getApiBase()}/api/covers/${track.id}` : '');
+  const coverUrl = buildCoverUrl(track);
 
   if (coverImg) {
     if (coverUrl) {

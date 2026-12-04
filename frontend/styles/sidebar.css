@@ -184,17 +184,44 @@
 }
 
 .playlist-nav-item {
-  padding: 9px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 9px 10px 9px 14px;
   font-size: 0.88rem;
   color: var(--text-secondary);
   border-radius: var(--radius-sm);
   cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   letter-spacing: var(--tracking-tight);
   transition: all var(--transition-fast);
   border: 1px solid transparent;
+}
+
+.playlist-nav-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.playlist-nav-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.playlist-nav-rename-btn {
+  opacity: 0;
+  padding: 4px;
+  flex-shrink: 0;
+  transition: opacity var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+}
+
+.playlist-nav-item:hover .playlist-nav-rename-btn,
+.playlist-nav-item:focus-within .playlist-nav-rename-btn {
+  opacity: 1;
 }
 
 .playlist-nav-item:hover {

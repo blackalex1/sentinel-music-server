@@ -1,18 +1,21 @@
 """
-Потокобезопасный HTTP-клиент с ограничением частоты запросов (rate limiting)
-и защитой внешних сервисов от блокировок и 429 Too Many Requests.
+Потокобезопасный HTTP-клиент с ограничением частоты запросов (rate limiting),
+защитой внешних сервисов от 429 и безопасной потоковой загрузкой бинарных данных.
 """
 
 import time
 import threading
+import urllib.parse
 from typing import Optional, Dict
 import requests
+
+MAX_AUDIO_DOWNLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
 
 
 class PoliteSession:
     """
     Обертка над requests.Session с гарантированным интервалом между сетевыми вызовами
-    и автоматическим восстановлением при получении 429 статуса.
+    и автоматическим восстановлением при получении 429 статуса без удержания блокировки во время сна/I/O.
     """
 
     def __init__(
@@ -25,9 +28,9 @@ class PoliteSession:
         self.min_interval = min_interval
         self.lock = threading.Lock()
         self.last_request_time = 0.0
+        self._cooldown_until = 0.0
         self.session = requests.Session()
 
-        # Настраиваем пул соединений HTTP Keep-Alive
         adapter = requests.adapters.HTTPAdapter(pool_connections=10, pool_maxsize=20, max_retries=1)
         self.session.mount("http://", adapter)
         self.session.mount("https://", adapter)
@@ -40,27 +43,100 @@ class PoliteSession:
             headers.update(default_headers)
         self.session.headers.update(headers)
 
-    def request(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
-        with self.lock:
-            elapsed = time.time() - self.last_request_time
-            if elapsed < self.min_interval:
-                time.sleep(self.min_interval - elapsed)
+    def _wait_slot(self) -> None:
+        while True:
+            with self.lock:
+                now = time.time()
+                earliest = max(self.last_request_time + self.min_interval, self._cooldown_until)
+                if now >= earliest:
+                    self.last_request_time = now
+                    return
+                wait_for = earliest - now
+            time.sleep(min(wait_for, 1.0))
 
-            try:
-                self.last_request_time = time.time()
+    def request(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
+        try:
+            self._wait_slot()
+            resp = self.session.request(method, url, **kwargs)
+            if resp.status_code == 429:
+                print(f"[{self.name}] [!] 429 Too Many Requests: пауза 5 сек...")
+                resp.close()
+                with self.lock:
+                    self._cooldown_until = max(self._cooldown_until, time.time() + 5.0)
+                self._wait_slot()
                 resp = self.session.request(method, url, **kwargs)
-                if resp.status_code == 429:
-                    print(f"[{self.name}] [!] 429 Too Many Requests: пауза 5 сек...")
-                    time.sleep(5.0)
-                    self.last_request_time = time.time()
-                    resp = self.session.request(method, url, **kwargs)
-                return resp
-            except Exception as e:
-                print(f"[{self.name}] Ошибка сети при запросе {url}: {e}")
-                return None
+            return resp
+        except Exception as e:
+            print(f"[{self.name}] Ошибка сети при запросе {url}: {e}")
+            return None
 
     def get(self, url: str, **kwargs) -> Optional[requests.Response]:
         return self.request("GET", url, **kwargs)
 
     def post(self, url: str, **kwargs) -> Optional[requests.Response]:
         return self.request("POST", url, **kwargs)
+
+
+def download_limited_bytes(
+    session: PoliteSession,
+    url: str,
+    headers: Optional[Dict[str, str]] = None,
+    timeout: float = 25.0,
+    max_bytes: int = MAX_AUDIO_DOWNLOAD_BYTES,
+    min_bytes: int = 100000,
+) -> Optional[bytes]:
+    """Потоково скачивает ресурс с SSRF-валидацией редиректов и лимитом объема в памяти."""
+    from api.candidates import is_safe_download_url
+
+    current_url = url
+    resp = None
+    try:
+        for _ in range(4):
+            if not is_safe_download_url(current_url):
+                return None
+            r = session.get(current_url, headers=headers, stream=True, timeout=timeout, allow_redirects=False)
+            if r is None:
+                return None
+            if r.status_code in (301, 302, 303, 307, 308):
+                loc = r.headers.get("Location")
+                r.close()
+                if not loc:
+                    return None
+                current_url = urllib.parse.urljoin(current_url, loc)
+                continue
+            resp = r
+            break
+
+        if resp is None or resp.status_code != 200:
+            if resp is not None:
+                resp.close()
+            return None
+
+        cl = resp.headers.get("Content-Length")
+        if cl and str(cl).isdigit() and int(cl) > max_bytes:
+            resp.close()
+            return None
+
+        chunks = []
+        total = 0
+        try:
+            for chunk in resp.iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    return None
+                chunks.append(chunk)
+        finally:
+            resp.close()
+
+        if total < min_bytes:
+            return None
+        return b"".join(chunks)
+    except Exception:
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
+        return None

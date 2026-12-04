@@ -1,16 +1,18 @@
 import os
+import time
+import aiofiles
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, BackgroundTasks
-from sqlalchemy.orm import Session
-from sqlalchemy.sql import func, text
+from sqlalchemy.orm import Session, defer
+from sqlalchemy.sql import func, text, or_
 
 from database.db import get_db, SessionLocal
-from database.models import Track, User, UserReaction, PlayHistory, PlaylistTrack
+from database.models import Track, User, UserReaction, PlayHistory, PlaylistTrack, apply_user_reactions_to_tracks
 from database.search_index import search_tracks
 from core.security import is_safe_track_file_path
 from api.deps import get_current_user, get_current_admin_user
-from core.config import settings
+from core.config import settings, get_music_dir
 from streaming.scanner import scan_single_file
 from recommendations.analyzer import library_analyzer
 
@@ -37,9 +39,14 @@ def get_tracks(
 ):
     """Список треков в фонотеке с поддержкой опционального поиска, настроения и сортировки."""
     if q and q.strip():
-        return search_tracks(db, q.strip(), limit=limit, offset=offset)
+        tracks = search_tracks(db, q.strip(), limit=limit, offset=offset)
+        return apply_user_reactions_to_tracks(db, tracks, current_user.id)
 
-    query = db.query(Track)
+    query = db.query(Track).options(
+        defer(Track.embedding_json),
+        defer(Track.lyrics_synced),
+        defer(Track.lyrics_plain),
+    )
     query = apply_library_filter(query)
     query = apply_mood_filter(query, mood)
 
@@ -54,7 +61,8 @@ def get_tracks(
     else:
         query = query.order_by(Track.created_at.desc(), Track.id.desc())
 
-    return query.offset(offset).limit(limit).all()
+    tracks = query.offset(offset).limit(limit).all()
+    return apply_user_reactions_to_tracks(db, tracks, current_user.id)
 
 
 @router.get("/tracks/recent")
@@ -66,16 +74,21 @@ def get_recent_tracks(
     db: Session = Depends(get_db)
 ):
     """Возвращает самые недавно добавленные в фонотеку треки с опциональным фильтром настроения и пагинацией."""
-    query = db.query(Track)
+    query = db.query(Track).options(
+        defer(Track.embedding_json),
+        defer(Track.lyrics_synced),
+        defer(Track.lyrics_plain),
+    )
     query = apply_library_filter(query)
     query = apply_mood_filter(query, mood)
 
-    return (
+    tracks = (
         query.order_by(Track.created_at.desc(), Track.id.desc())
         .offset(offset)
         .limit(limit)
         .all()
     )
+    return apply_user_reactions_to_tracks(db, tracks, current_user.id)
 
 
 @router.get("/tracks/count")
@@ -105,10 +118,17 @@ def get_shuffled_tracks(
     """
     disliked_subquery = (
         db.query(UserReaction.track_id)
-        .filter(UserReaction.is_disliked.is_(True))
+        .filter(
+            UserReaction.is_disliked.is_(True),
+            or_(UserReaction.user_id == current_user.id, UserReaction.user_id.is_(None)),
+        )
     )
 
-    query = db.query(Track)
+    query = db.query(Track).options(
+        defer(Track.embedding_json),
+        defer(Track.lyrics_synced),
+        defer(Track.lyrics_plain),
+    )
     query = apply_library_filter(query)
     query = apply_mood_filter(query, mood)
     query = query.filter(~Track.id.in_(disliked_subquery))
@@ -122,7 +142,7 @@ def get_shuffled_tracks(
             pass
 
     random_tracks = query.order_by(func.random()).limit(limit).all()
-    return random_tracks
+    return apply_user_reactions_to_tracks(db, random_tracks, current_user.id)
 
 
 def _perform_track_deletion(track: Track, delete_file: bool, db: Session) -> dict:
@@ -334,8 +354,9 @@ def resolve_duplicate_group(
     """
     Оставляет один выбранный трек в группе дубликатов, а остальные копии удаляет (требуются права администратора).
     """
+    filtered_ids = [tid for tid in payload.delete_track_ids if tid != payload.keep_track_id]
     return delete_duplicate_tracks_batch(
-        DeleteDuplicatesPayload(track_ids=payload.delete_track_ids, delete_files=payload.delete_files),
+        DeleteDuplicatesPayload(track_ids=filtered_ids, delete_files=payload.delete_files),
         current_user=current_user,
         db=db
     )
@@ -351,6 +372,7 @@ def get_track(
     track = db.query(Track).filter(Track.id == track_id).first()
     if not track:
         raise HTTPException(status_code=404, detail="Трек не найден")
+    apply_user_reactions_to_tracks(db, [track], current_user.id)
     return track
 
 
@@ -407,21 +429,29 @@ def _async_analyze_track(track_id: int):
         print(f"[Upload] Ошибка фонового анализа трека #{track_id}: {e}")
 
 
+MAX_UPLOAD_FILES_PER_REQUEST = 50
+
+
 @router.post("/tracks/upload")
 async def upload_tracks(
     background_tasks: BackgroundTasks,
     files: List[UploadFile] = File(...),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_admin_user),
     db: Session = Depends(get_db)
 ):
     """
     Ручная загрузка аудиофайлов в фонотеку (.mp3, .flac, .m4a, .ogg, .wav).
-    Сохраняет файлы в каталог фонотеки, извлекает метаданные и регистрирует треки в БД.
+    Требуются права администратора.
     """
     if not files:
         raise HTTPException(status_code=400, detail="Не передано ни одного файла для загрузки")
+    if len(files) > MAX_UPLOAD_FILES_PER_REQUEST:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Слишком много файлов за один запрос (максимум {MAX_UPLOAD_FILES_PER_REQUEST})"
+        )
 
-    music_dir = os.path.abspath(settings.MUSIC_DIR)
+    music_dir = os.path.abspath(get_music_dir())
     os.makedirs(music_dir, exist_ok=True)
     non_flac_dir = os.path.join(music_dir, "non-flac")
 
@@ -447,7 +477,7 @@ async def upload_tracks(
 
         safe_name = sanitize_upload_filename(original_name)
         if not safe_name or safe_name == ext:
-            safe_name = f"upload_{int(os.times()[4] * 1000)}{ext}"
+            safe_name = f"upload_{int(time.time() * 1000)}{ext}"
 
         dest_path = os.path.join(target_dir, safe_name)
 
@@ -460,18 +490,18 @@ async def upload_tracks(
                 counter += 1
 
         try:
-            # Потоковая запись файла на диск чанками по 1 МБ с ограничением до 250 МБ (защита от DoS)
+            # Потоковая асинхронная запись файла на диск чанками по 1 МБ с ограничением до 250 МБ
             MAX_UPLOAD_SIZE = 250 * 1024 * 1024  # 250 MB
             total_bytes = 0
             file_too_large = False
 
-            with open(dest_path, "wb") as f_out:
+            async with aiofiles.open(dest_path, "wb") as f_out:
                 while chunk := await file.read(1024 * 1024):
                     total_bytes += len(chunk)
                     if total_bytes > MAX_UPLOAD_SIZE:
                         file_too_large = True
                         break
-                    f_out.write(chunk)
+                    await f_out.write(chunk)
 
             if file_too_large:
                 if os.path.exists(dest_path):

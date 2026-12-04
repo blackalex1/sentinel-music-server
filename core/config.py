@@ -1,4 +1,5 @@
 import os
+import secrets
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,11 +33,13 @@ class Settings(BaseSettings):
     # Автономный буфер Потока (Discovery Buffer)
     STREAM_BUFFER_SIZE: int = int(os.getenv("STREAM_BUFFER_SIZE", "10"))
 
-    # Внешний коллаборативный граф схожести треков
+    # Внешний коллаборативный граф схожести треков и опциональные cookies провайдеров текстов
     CROWD_GRAPH_API_KEY: str = os.getenv("CROWD_GRAPH_API_KEY", "")
+    NETEASE_COOKIE: str = os.getenv("NETEASE_COOKIE", "")
+    GENIUS_OBUID: str = os.getenv("GENIUS_OBUID", "")
 
     # Секретный ключ для криптографии, подписи и AES-256-GCM шифрования
-    SECRET_KEY: str = os.getenv("SECRET_KEY", "sentinel-music-master-secret-key-32-bytes")
+    SECRET_KEY: str = os.getenv("SECRET_KEY", "")
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -64,3 +67,62 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+_INITIAL_ENV_MUSIC_DIR = os.getenv("MUSIC_DIR")
+_INITIAL_ENV_DATA_DIR = os.getenv("DATA_DIR")
+_RUNTIME_EPHEMERAL_SECRET: str | None = None
+
+
+def get_music_dir() -> str:
+    """Возвращает актуальный каталог фонотеки, учитывая .env и динамические переопределения окружения."""
+    cur_env = os.getenv("MUSIC_DIR")
+    if cur_env and cur_env != _INITIAL_ENV_MUSIC_DIR:
+        return cur_env
+    return settings.MUSIC_DIR or cur_env or "./music"
+
+
+def get_data_dir() -> str:
+    """Возвращает актуальный каталог данных, учитывая .env и динамические переопределения окружения."""
+    cur_env = os.getenv("DATA_DIR")
+    if cur_env and cur_env != _INITIAL_ENV_DATA_DIR:
+        return cur_env
+    return settings.DATA_DIR or cur_env or "./data"
+
+
+def get_runtime_secret_key() -> str:
+    """
+    Возвращает криптостойкий секретный ключ:
+    1. Из settings.SECRET_KEY / переменной окружения SECRET_KEY;
+    2. Либо из локально сгенерированного файла DATA_DIR/.secret_key (с правами 0o600);
+    3. При невозможности записи — эфемерный случайный ключ на время жизни процесса.
+    """
+    global _RUNTIME_EPHEMERAL_SECRET
+    configured = (getattr(settings, "SECRET_KEY", None) or os.getenv("SECRET_KEY") or "").strip()
+    if configured:
+        return configured
+
+    if _RUNTIME_EPHEMERAL_SECRET:
+        return _RUNTIME_EPHEMERAL_SECRET
+
+    secret_file = os.path.join(get_data_dir(), ".secret_key")
+    try:
+        if os.path.exists(secret_file):
+            with open(secret_file, "r", encoding="utf-8") as f:
+                existing = f.read().strip()
+                if len(existing) >= 32:
+                    _RUNTIME_EPHEMERAL_SECRET = existing
+                    return existing
+
+        os.makedirs(os.path.dirname(os.path.abspath(secret_file)), exist_ok=True)
+        generated = secrets.token_urlsafe(48)
+        with open(secret_file, "w", encoding="utf-8") as f:
+            f.write(generated)
+        try:
+            os.chmod(secret_file, 0o600)
+        except Exception:
+            pass
+        _RUNTIME_EPHEMERAL_SECRET = generated
+        return generated
+    except Exception:
+        _RUNTIME_EPHEMERAL_SECRET = secrets.token_urlsafe(48)
+        return _RUNTIME_EPHEMERAL_SECRET

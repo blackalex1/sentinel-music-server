@@ -1,6 +1,9 @@
 from datetime import datetime, timezone
-from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, ForeignKey, Text, Index, select, func, case
+from pathlib import Path
+from typing import Optional
+from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, ForeignKey, Text, Index, UniqueConstraint, select, func, case, or_
 from sqlalchemy.orm import relationship, column_property, validates
+from sqlalchemy.orm.attributes import set_committed_value
 from .db import Base
 
 
@@ -47,10 +50,15 @@ class Track(Base):
     @validates("file_path")
     def validate_file_path(self, key, value):
         if value:
-            self.is_discovery = "discovery_buffer" in str(value).lower()
+            parts_lower = {p.lower() for p in Path(str(value)).parts}
+            self.is_discovery = "discovery_buffer" in parts_lower
         return value
 
     created_at = Column(DateTime, default=utc_now, index=True)
+
+    play_history_entries = relationship("PlayHistory", cascade="all, delete-orphan", passive_deletes=True)
+    reactions = relationship("UserReaction", cascade="all, delete-orphan", passive_deletes=True)
+    playlist_items = relationship("PlaylistTrack", back_populates="track", cascade="all, delete-orphan", passive_deletes=True)
 
     def to_playlist_item_dict(self, position: int = 0) -> dict:
         """Возвращает представление трека для элемента плейлиста."""
@@ -105,6 +113,7 @@ class PlayHistory(Base):
     )
 
     id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
     track_id = Column(Integer, ForeignKey("tracks.id", ondelete="CASCADE"), nullable=False)
     played_at = Column(DateTime, default=utc_now)
     listened_duration = Column(Float, default=0.0)
@@ -114,36 +123,89 @@ class PlayHistory(Base):
 
 class UserReaction(Base):
     __tablename__ = "user_reactions"
+    __table_args__ = (
+        UniqueConstraint("user_id", "track_id", name="uq_user_reaction_user_track"),
+        Index("idx_user_reactions_track_user", "track_id", "user_id"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
-    track_id = Column(Integer, ForeignKey("tracks.id", ondelete="CASCADE"), unique=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    track_id = Column(Integer, ForeignKey("tracks.id", ondelete="CASCADE"), nullable=False, index=True)
     is_liked = Column(Boolean, default=False)
     is_disliked = Column(Boolean, default=False)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
 
-# Вычисляемые свойства реакций для треков:
-# Треки в основной фонотеке (вне discovery_buffer) считаются лайкнутыми по умолчанию (is_liked=True).
-# Временные треки в discovery_buffer по умолчанию не лайкнуты (is_liked=False), пока пользователь не нажмет лайк.
+# Вычисляемые свойства реакций по умолчанию для треков (глобальный/legacy fallback без явного user_id):
+# В пользовательских API-эндпоинтах переопределяются через apply_user_reactions_to_tracks() для изоляции между пользователями.
 Track.is_liked = column_property(
     func.coalesce(
-        select(UserReaction.is_liked).where(UserReaction.track_id == Track.id).correlate_except(UserReaction).scalar_subquery(),
+        select(UserReaction.is_liked)
+        .where(UserReaction.track_id == Track.id)
+        .order_by(UserReaction.user_id.is_(None).desc(), UserReaction.id.desc())
+        .limit(1)
+        .correlate_except(UserReaction)
+        .scalar_subquery(),
         case((Track.is_discovery == True, False), else_=True)
     )
 )
 
 Track.is_disliked = column_property(
     func.coalesce(
-        select(UserReaction.is_disliked).where(UserReaction.track_id == Track.id).correlate_except(UserReaction).scalar_subquery(),
+        select(UserReaction.is_disliked)
+        .where(UserReaction.track_id == Track.id)
+        .order_by(UserReaction.user_id.is_(None).desc(), UserReaction.id.desc())
+        .limit(1)
+        .correlate_except(UserReaction)
+        .scalar_subquery(),
         False
     )
 )
+
+
+def apply_user_reactions_to_tracks(db, tracks, user_id: Optional[int]):
+    """Проставляет персональные реакции пользователя (с откатом на legacy user_id=None) в ORM-объектах Track."""
+    if not tracks or user_id is None:
+        return tracks
+    track_list = list(tracks)
+    track_ids = [t.id for t in track_list if getattr(t, "id", None) is not None]
+    if not track_ids:
+        return track_list
+
+    rows = (
+        db.query(UserReaction)
+        .filter(
+            UserReaction.track_id.in_(track_ids),
+            or_(UserReaction.user_id == user_id, UserReaction.user_id.is_(None)),
+        )
+        .all()
+    )
+    user_map = {}
+    legacy_map = {}
+    for rx in rows:
+        if rx.user_id == user_id:
+            user_map[rx.track_id] = rx
+        else:
+            legacy_map[rx.track_id] = rx
+
+    for track in track_list:
+        rx = user_map.get(track.id) or legacy_map.get(track.id)
+        if rx is not None:
+            liked = bool(rx.is_liked)
+            disliked = bool(rx.is_disliked)
+        else:
+            liked = not bool(track.is_discovery)
+            disliked = False
+        set_committed_value(track, "is_liked", liked)
+        set_committed_value(track, "is_disliked", disliked)
+    return track_list
 
 
 class Playlist(Base):
     __tablename__ = "playlists"
 
     id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
     title = Column(String, nullable=False)
     description = Column(String, nullable=True)
     created_at = Column(DateTime, default=utc_now)
@@ -167,7 +229,7 @@ class PlaylistTrack(Base):
     added_at = Column(DateTime, default=utc_now)
 
     playlist = relationship("Playlist", back_populates="items")
-    track = relationship("Track")
+    track = relationship("Track", back_populates="playlist_items")
 
 
 class User(Base):

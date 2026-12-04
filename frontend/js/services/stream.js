@@ -6,7 +6,7 @@
 
 import { state, updateState, onStateChange } from '../core/state.js';
 import { fetchStreamNext, fetchStreamCapability, fetchAnalyticsStatus, startAnalytics, sendReaction } from '../api.js';
-import { getApiBase } from '../config.js';
+import { getApiBase, buildCoverUrl } from '../config.js';
 import { playTrack, togglePlay } from '../player.js';
 import { icon } from '../core/icons.js';
 
@@ -511,7 +511,7 @@ export function updateStreamStatusUI() {
         heroSubtitle.textContent = `В Потоке: ${track.artist} — ${track.title}${demoNote}${discoveryReason}`;
       }
 
-      const coverUrl = track.cover_url || (track.id ? `${getApiBase()}/api/covers/${track.id}` : '');
+      const coverUrl = buildCoverUrl(track);
       if (npCover) {
         if (coverUrl) {
           npCover.src = coverUrl;

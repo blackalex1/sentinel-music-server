@@ -1,13 +1,17 @@
 import os
 import hmac
+import time
 import hashlib
 import secrets
 import json
 import base64
+from pathlib import Path
 from typing import Optional, Tuple
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from core.config import settings
+from core.config import get_music_dir, get_runtime_secret_key
+
+MEDIA_TOKEN_TTL_SECONDS = 21600
 
 
 def hash_password(password: str) -> Tuple[str, str]:
@@ -43,7 +47,7 @@ def generate_session_token() -> str:
 
 def get_cipher_key() -> bytes:
     """Получает 256-битный ключ для AES-256-GCM из SECRET_KEY."""
-    key_material = getattr(settings, "SECRET_KEY", None) or os.getenv("SECRET_KEY", "sentinel-music-crypto-secret-key-32")
+    key_material = get_runtime_secret_key()
     return hashlib.sha256(key_material.encode("utf-8")).digest()
 
 
@@ -96,6 +100,43 @@ def decrypt_encrypted_token(enc_token_str: str) -> Optional[str]:
         return None
 
 
+def create_media_token(user_id: int, ttl_seconds: int = MEDIA_TOKEN_TTL_SECONDS) -> str:
+    """
+    Создает подписанный короткоживущий токен с ограниченной областью действия (только стриминг и обложки)
+    для браузерных <audio> и <img> тегов без передачи мастер-токена сессии в URL.
+    """
+    exp = int(time.time()) + max(60, int(ttl_seconds))
+    body = f"m1.{int(user_id)}.{exp}.{secrets.token_hex(6)}"
+    sig_bytes = hmac.new(get_cipher_key(), body.encode("ascii"), hashlib.sha256).digest()
+    sig = base64.urlsafe_b64encode(sig_bytes).decode("ascii").rstrip("=")
+    return f"{body}.{sig}"
+
+
+def verify_media_token(token_str: Optional[str]) -> Optional[int]:
+    """Проверяет подпись HMAC-SHA256 и срок действия media-токена, возвращая user_id или None."""
+    if not token_str or not isinstance(token_str, str):
+        return None
+    clean = token_str.strip()
+    if "\x00" in clean or len(clean) > 256:
+        return None
+    parts = clean.split(".")
+    if len(parts) != 5 or parts[0] != "m1":
+        return None
+    try:
+        user_id = int(parts[1])
+        exp = int(parts[2])
+    except ValueError:
+        return None
+    if exp < int(time.time()):
+        return None
+    body = ".".join(parts[:4])
+    expected_bytes = hmac.new(get_cipher_key(), body.encode("ascii"), hashlib.sha256).digest()
+    expected_sig = base64.urlsafe_b64encode(expected_bytes).decode("ascii").rstrip("=")
+    if not hmac.compare_digest(parts[4], expected_sig):
+        return None
+    return user_id
+
+
 # Константный фиктивный хеш для защиты от перебора логинов по времени ответа (Timing Attack / User Enumeration)
 DUMMY_SALT = "0" * 32
 DUMMY_HASH = "0" * 64
@@ -109,31 +150,32 @@ def dummy_verify_password(password: str) -> bool:
 def is_safe_track_file_path(file_path: Optional[str]) -> bool:
     """
     Защита от Path Traversal и доступа к произвольным файлам ОС:
-    Проверяет, что путь к аудиофайлу безопасен, не содержит спецсимволов обхода каталогов
-    и строго ограничен каталогом фонотеки (MUSIC_DIR) или временным тестовым каталогом.
+    Проверяет, что путь к аудиофайлу безопасен, не содержит сегментов обхода каталогов '..'
+    и строго ограничен каталогом фонотеки (MUSIC_DIR).
     """
     if not file_path or not isinstance(file_path, str):
         return False
-    if "\x00" in file_path or ".." in file_path:
+    if "\x00" in file_path:
+        return False
+    if ".." in Path(file_path).parts:
         return False
 
-    abs_path = os.path.realpath(os.path.abspath(file_path)).lower()
+    norm_case = (lambda p: p.lower()) if os.name == "nt" else (lambda p: p)
+
+    abs_path_raw = os.path.realpath(os.path.abspath(file_path))
+    abs_path_check = abs_path_raw.lower()
     dangerous_prefixes = (
         "/etc", "/proc", "/sys", "/dev", "/var", "/run", "/bin", "/sbin", "/lib",
         "/root", "/boot", "c:\\windows", "c:\\program files", "\\windows", "/windows", "system32"
     )
-    if any(abs_path.startswith(p) for p in dangerous_prefixes):
+    if any(abs_path_check.startswith(p) for p in dangerous_prefixes):
         return False
 
-    import tempfile
-
-    music_dir = os.path.realpath(os.path.abspath(settings.MUSIC_DIR)).lower()
-    temp_dir = os.path.realpath(os.path.abspath(tempfile.gettempdir())).lower()
+    abs_path = norm_case(abs_path_raw)
+    music_dir = norm_case(os.path.realpath(os.path.abspath(get_music_dir())))
 
     try:
         if os.path.commonpath([abs_path, music_dir]) == music_dir:
-            return True
-        if os.path.commonpath([abs_path, temp_dir]) == temp_dir:
             return True
     except (ValueError, Exception):
         return False

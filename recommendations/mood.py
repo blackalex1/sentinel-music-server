@@ -5,11 +5,11 @@ from database.mood import apply_mood_filter  # noqa: F401 - re-export for backwa
 
 def classify_track_moods(track: Track) -> List[str]:
     """Возвращает список подходящих категорий настроений для конкретного трека."""
-    bpm = track.bpm or 120.0
-    val = track.valence or 0.5
-    dance = track.danceability or 0.5
+    bpm = track.bpm if track.bpm is not None else 120.0
+    val = track.valence if track.valence is not None else 0.5
+    dance = track.danceability if track.danceability is not None else 0.5
     lufs = track.loudness_lufs if track.loudness_lufs is not None else -9.0
-    energy = track.energy or 0.8
+    energy = track.energy if track.energy is not None else 0.8
 
     moods = []
 

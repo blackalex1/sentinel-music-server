@@ -1,23 +1,59 @@
 import datetime
 from pydantic import BaseModel
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func, or_, and_, desc
 
 from database.db import get_db
-from database.models import Playlist, PlaylistTrack, Track, User, PlayHistory, UserReaction, utc_now
+from database.models import Playlist, PlaylistTrack, Track, User, PlayHistory, UserReaction, utc_now, apply_user_reactions_to_tracks
+from database.vector_index import find_nearest_tracks
 from recommendations.embeddings import deserialize_vector, cosine_similarity
 from api.deps import get_current_user
 
 router = APIRouter(prefix="/playlists", tags=["Плейлисты"])
 
 
+def _get_user_playlist(db: Session, playlist_id: int, current_user: User) -> Playlist:
+    """Возвращает плейлист, доступный текущему пользователю (свои или общие legacy без user_id)."""
+    playlist = (
+        db.query(Playlist)
+        .filter(
+            Playlist.id == playlist_id,
+            or_(Playlist.user_id == current_user.id, Playlist.user_id.is_(None)),
+        )
+        .first()
+    )
+    if not playlist:
+        raise HTTPException(status_code=404, detail="Плейлист не найден")
+    return playlist
+
+
 def _format_track_item(t: Track, position: int = 0) -> dict:
     return t.to_playlist_item_dict(position=position)
 
 
+RESERVED_PLAYLIST_TITLES = {"поток", "stream", "discovery_buffer"}
+
+
+def _validate_playlist_title(raw_title: str) -> str:
+    """Нормализует и проверяет название пользовательского плейлиста."""
+    title = (raw_title or "").strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="Название плейлиста не может быть пустым")
+    if len(title) > 200:
+        raise HTTPException(status_code=400, detail="Название плейлиста слишком длинное (максимум 200 символов)")
+    if title.lower() in RESERVED_PLAYLIST_TITLES:
+        raise HTTPException(status_code=400, detail="Это название зарезервировано системой")
+    return title
+
+
 class PlaylistCreateRequest(BaseModel):
     title: str
+    description: str | None = None
+
+
+class PlaylistUpdateRequest(BaseModel):
+    title: str | None = None
     description: str | None = None
 
 
@@ -39,13 +75,17 @@ def get_smart_forgotten_favorites(
     # Ищем треки с лайками или высокой историей, у которых последнее воспроизведение старше 30 дней
     last_played_sub = (
         db.query(PlayHistory.track_id, func.max(PlayHistory.played_at).label("last_played"))
+        .filter(or_(PlayHistory.user_id == current_user.id, PlayHistory.user_id.is_(None)))
         .group_by(PlayHistory.track_id)
         .subquery()
     )
 
     liked_sub = (
         db.query(UserReaction.track_id)
-        .filter(UserReaction.is_liked == True)
+        .filter(
+            UserReaction.is_liked == True,
+            or_(UserReaction.user_id == current_user.id, UserReaction.user_id.is_(None)),
+        )
         .scalar_subquery()
     )
 
@@ -60,6 +100,7 @@ def get_smart_forgotten_favorites(
         .all()
     )
 
+    apply_user_reactions_to_tracks(db, tracks, current_user.id)
     formatted = [_format_track_item(t, idx) for idx, t in enumerate(tracks)]
     return {
         "id": "smart_forgotten_favorites",
@@ -83,7 +124,10 @@ def get_smart_heavy_rotation(
 
     top_ids = (
         db.query(PlayHistory.track_id, func.count(PlayHistory.id).label("cnt"))
-        .filter(PlayHistory.played_at >= threshold_date)
+        .filter(
+            PlayHistory.played_at >= threshold_date,
+            or_(PlayHistory.user_id == current_user.id, PlayHistory.user_id.is_(None)),
+        )
         .group_by(PlayHistory.track_id)
         .order_by(desc("cnt"))
         .limit(30)
@@ -98,6 +142,7 @@ def get_smart_heavy_rotation(
     )
     tracks.sort(key=lambda t: id_order.get(t.id, 999))
 
+    apply_user_reactions_to_tracks(db, tracks, current_user.id)
     formatted = [_format_track_item(t, idx) for idx, t in enumerate(tracks)]
     return {
         "id": "smart_heavy_rotation",
@@ -111,7 +156,7 @@ def get_smart_heavy_rotation(
 @router.get("/smart/radio/{track_id}")
 def get_smart_track_radio(
     track_id: int,
-    limit: int = 25,
+    limit: int = Query(25, ge=1, le=200),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -124,19 +169,33 @@ def get_smart_track_radio(
         raise HTTPException(status_code=404, detail="Исходный трек не найден")
 
     ref_vec = deserialize_vector(ref_track.embedding_json)
-    if not ref_vec:
+    if ref_vec and len(ref_vec) == 16:
+        candidates = find_nearest_tracks(
+            db,
+            target_vector=ref_vec,
+            limit=max(limit * 3, 60),
+            exclude_ids={track_id},
+        )
+        if not candidates:
+            candidates = (
+                db.query(Track)
+                .filter(Track.id != track_id, Track.is_discovery == False)
+                .limit(300)
+                .all()
+            )
+    else:
         ref_vec = [
             (ref_track.bpm or 120.0) / 180.0,
-            ref_track.energy or 0.5,
-            ref_track.valence or 0.5,
-            ref_track.danceability or 0.5
+            ref_track.energy if ref_track.energy is not None else 0.5,
+            ref_track.valence if ref_track.valence is not None else 0.5,
+            ref_track.danceability if ref_track.danceability is not None else 0.5
         ]
-
-    candidates = (
-        db.query(Track)
-        .filter(Track.id != track_id, Track.is_discovery == False)
-        .all()
-    )
+        candidates = (
+            db.query(Track)
+            .filter(Track.id != track_id, Track.is_discovery == False)
+            .limit(300)
+            .all()
+        )
 
     scored = []
     for cand in candidates:
@@ -144,12 +203,12 @@ def get_smart_track_radio(
         if not c_vec:
             c_vec = [
                 (cand.bpm or 120.0) / 180.0,
-                cand.energy or 0.5,
-                cand.valence or 0.5,
-                cand.danceability or 0.5
+                cand.energy if cand.energy is not None else 0.5,
+                cand.valence if cand.valence is not None else 0.5,
+                cand.danceability if cand.danceability is not None else 0.5
             ]
 
-        sim = cosine_similarity(ref_vec, c_vec)
+        sim = cosine_similarity(ref_vec, c_vec) if len(ref_vec) == len(c_vec) else 0.0
         if cand.artist == ref_track.artist:
             sim += 0.25
         scored.append((sim, cand))
@@ -157,6 +216,7 @@ def get_smart_track_radio(
     scored.sort(key=lambda x: x[0], reverse=True)
     top_tracks = [t for _, t in scored[:limit]]
 
+    apply_user_reactions_to_tracks(db, [ref_track, *top_tracks], current_user.id)
     formatted = [_format_track_item(t, idx) for idx, t in enumerate(top_tracks)]
     return {
         "id": f"smart_radio_{track_id}",
@@ -181,10 +241,15 @@ def get_playlists(
         .group_by(PlaylistTrack.playlist_id)
         .all()
     )
-    playlists = db.query(Playlist).order_by(Playlist.updated_at.desc()).all()
+    playlists = (
+        db.query(Playlist)
+        .filter(or_(Playlist.user_id == current_user.id, Playlist.user_id.is_(None)))
+        .order_by(Playlist.updated_at.desc())
+        .all()
+    )
     result = []
     for p in playlists:
-        if p.title and p.title.strip().lower() in ("поток", "stream", "discovery_buffer"):
+        if p.title and p.title.strip().lower() in RESERVED_PLAYLIST_TITLES:
             continue
         result.append({
             "id": p.id,
@@ -204,7 +269,11 @@ def create_playlist(
     db: Session = Depends(get_db)
 ):
     """Создание нового плейлиста."""
-    playlist = Playlist(title=payload.title.strip(), description=payload.description)
+    playlist = Playlist(
+        user_id=current_user.id,
+        title=_validate_playlist_title(payload.title),
+        description=payload.description
+    )
     db.add(playlist)
     db.commit()
     db.refresh(playlist)
@@ -218,9 +287,7 @@ def get_playlist_details(
     db: Session = Depends(get_db)
 ):
     """Получение плейлиста и упорядоченного списка его треков (без треков буфера Потока)."""
-    playlist = db.query(Playlist).filter(Playlist.id == playlist_id).first()
-    if not playlist:
-        raise HTTPException(status_code=404, detail="Плейлист не найден")
+    playlist = _get_user_playlist(db, playlist_id, current_user)
 
     items = (
         db.query(PlaylistTrack, Track)
@@ -230,6 +297,7 @@ def get_playlist_details(
         .all()
     )
 
+    apply_user_reactions_to_tracks(db, [t for _, t in items], current_user.id)
     tracks_data = []
     for item, t in items:
         tracks_data.append({
@@ -261,9 +329,7 @@ def add_track_to_playlist(
     db: Session = Depends(get_db)
 ):
     """Добавление трека в плейлист."""
-    playlist = db.query(Playlist).filter(Playlist.id == playlist_id).first()
-    if not playlist:
-        raise HTTPException(status_code=404, detail="Плейлист не найден")
+    playlist = _get_user_playlist(db, playlist_id, current_user)
 
     track = db.query(Track).filter((Track.id == payload.track_id) & (Track.is_discovery == False)).first()
     if not track:
@@ -276,11 +342,16 @@ def add_track_to_playlist(
     if existing:
         return {"status": "already_exists", "playlist_id": playlist_id, "track_id": payload.track_id}
 
-    max_pos = db.query(PlaylistTrack).filter(PlaylistTrack.playlist_id == playlist_id).count()
-    new_item = PlaylistTrack(playlist_id=playlist_id, track_id=payload.track_id, position=max_pos)
+    next_pos = (
+        db.query(func.coalesce(func.max(PlaylistTrack.position), -1))
+        .filter(PlaylistTrack.playlist_id == playlist_id)
+        .scalar()
+        + 1
+    )
+    new_item = PlaylistTrack(playlist_id=playlist_id, track_id=payload.track_id, position=next_pos)
     db.add(new_item)
     db.commit()
-    return {"status": "added", "playlist_id": playlist_id, "track_id": payload.track_id, "position": max_pos}
+    return {"status": "added", "playlist_id": playlist_id, "track_id": payload.track_id, "position": next_pos}
 
 
 @router.delete("/{playlist_id}/tracks/{track_id}")
@@ -291,6 +362,7 @@ def remove_track_from_playlist(
     db: Session = Depends(get_db)
 ):
     """Удаление трека из плейлиста."""
+    _get_user_playlist(db, playlist_id, current_user)
     item = db.query(PlaylistTrack).filter(
         PlaylistTrack.playlist_id == playlist_id,
         PlaylistTrack.track_id == track_id
@@ -303,6 +375,37 @@ def remove_track_from_playlist(
     return {"status": "removed", "playlist_id": playlist_id, "track_id": track_id}
 
 
+@router.patch("/{playlist_id}")
+@router.put("/{playlist_id}")
+def update_playlist(
+    playlist_id: int,
+    payload: PlaylistUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Переименование плейлиста и/или обновление его описания."""
+    if payload.title is None and payload.description is None:
+        raise HTTPException(status_code=400, detail="Не переданы поля для обновления")
+
+    playlist = _get_user_playlist(db, playlist_id, current_user)
+    if payload.title is not None:
+        playlist.title = _validate_playlist_title(payload.title)
+    if payload.description is not None:
+        playlist.description = payload.description.strip() if payload.description else None
+    playlist.updated_at = utc_now()
+
+    db.commit()
+    db.refresh(playlist)
+    return {
+        "status": "updated",
+        "id": playlist.id,
+        "playlist_id": playlist.id,
+        "title": playlist.title,
+        "description": playlist.description,
+        "updated_at": playlist.updated_at,
+    }
+
+
 @router.delete("/{playlist_id}")
 def delete_playlist(
     playlist_id: int,
@@ -310,9 +413,7 @@ def delete_playlist(
     db: Session = Depends(get_db)
 ):
     """Удаление плейлиста."""
-    playlist = db.query(Playlist).filter(Playlist.id == playlist_id).first()
-    if not playlist:
-        raise HTTPException(status_code=404, detail="Плейлист не найден")
+    playlist = _get_user_playlist(db, playlist_id, current_user)
 
     db.delete(playlist)
     db.commit()

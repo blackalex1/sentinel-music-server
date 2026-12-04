@@ -7,7 +7,7 @@
  */
 
 import { state, updateState, onStateChange } from './core/state.js';
-import { getApiBase } from './config.js';
+import { buildCoverUrl } from './config.js';
 import {
   formatTime,
   playQueueTrackAt,
@@ -189,7 +189,7 @@ function renderNowPlayingCard() {
   const isPlaying = state.isPlaying;
   const fmt = (track.format || track.audio_format || '').toLowerCase();
   const isFlac = fmt === 'flac' || fmt === 'wav';
-  const coverUrl = track.cover_url || (typeof track.id === 'number' && track.id > 0 ? `${getApiBase()}/api/covers/${track.id}` : '');
+  const coverUrl = buildCoverUrl(track);
   const coverHtml = coverUrl
     ? `<img class="queue-now-playing-cover" src="${coverUrl}" alt="" onerror="this.style.opacity='0.2'" />`
     : `<div class="queue-now-playing-cover" style="display:flex;align-items:center;justify-content:center;background:var(--bg-card);">${icon('music', { size: 20 })}</div>`;
@@ -252,7 +252,7 @@ function renderUpcomingList() {
     item.className = 'queue-item';
     item.innerHTML = `
       <span class="queue-item-index">${relIdx + 1}</span>
-      ${track.cover_url || (typeof track.id === 'number' && track.id > 0) ? `<img class="queue-item-cover" src="${track.cover_url || `${getApiBase()}/api/covers/${track.id}`}" alt="" onerror="this.style.opacity='0.2'" />` : `<div class="queue-item-cover" style="display:flex;align-items:center;justify-content:center;background:var(--bg-card);">${icon('music', { size: 14 })}</div>`}
+      ${(() => { const cu = buildCoverUrl(track); return cu ? `<img class="queue-item-cover" src="${cu}" alt="" onerror="this.style.opacity='0.2'" />` : `<div class="queue-item-cover" style="display:flex;align-items:center;justify-content:center;background:var(--bg-card);">${icon('music', { size: 14 })}</div>`; })()}
       <div class="queue-item-details">
         <div class="queue-track-title-line">
           <span class="queue-item-title">${escapeHtml(track.title)}</span>
@@ -334,7 +334,7 @@ function renderHistoryList() {
     item.className = 'queue-item history-item';
     item.innerHTML = `
       <span class="queue-item-play-btn" title="Слушать повторно">${icon('play', { size: 14 })}</span>
-      ${track.cover_url || (typeof track.id === 'number' && track.id > 0) ? `<img class="queue-item-cover" src="${track.cover_url || `${getApiBase()}/api/covers/${track.id}`}" alt="" onerror="this.style.opacity='0.2'" />` : `<div class="queue-item-cover" style="display:flex;align-items:center;justify-content:center;background:var(--bg-card);">${icon('music', { size: 14 })}</div>`}
+      ${(() => { const cu = buildCoverUrl(track); return cu ? `<img class="queue-item-cover" src="${cu}" alt="" onerror="this.style.opacity='0.2'" />` : `<div class="queue-item-cover" style="display:flex;align-items:center;justify-content:center;background:var(--bg-card);">${icon('music', { size: 14 })}</div>`; })()}
       <div class="queue-item-details">
         <div class="queue-track-title-line">
           <span class="queue-item-title">${escapeHtml(track.title)}</span>

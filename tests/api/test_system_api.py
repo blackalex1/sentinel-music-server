@@ -105,9 +105,12 @@ def test_ssl_generate_self_signed(client, auth_headers, tmp_path, monkeypatch):
     assert (tmp_path / "key.pem").exists()
 
 
-def test_system_version_endpoint(client):
-    """Проверяет получение версии и метаданных системы без обязательной авторизации."""
-    res = client.get("/api/system/version")
+def test_system_version_endpoint(client, auth_headers):
+    """Проверяет, что версия и метаданные системы требуют авторизации."""
+    assert client.get("/api/system/version").status_code == 401
+    assert client.get("/api/version").status_code == 401
+
+    res = client.get("/api/system/version", headers=auth_headers)
     assert res.status_code == 200
     data = res.json()
     assert "version" in data

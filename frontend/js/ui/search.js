@@ -58,15 +58,26 @@ export function setupSearch() {
         titleEl.textContent = `Результаты поиска: «${query}»`;
       }
 
+      const useHybridPlugin = Boolean(window.__sentinelHybridSearchPluginActive);
+
       // Показываем контейнер переключения вкладок поиска
       currentLibraryResults = [];
       currentCandidates = [];
       activeSearchTab = 'library';
       activeCandidateFilter = 'all';
-      isSearchingCandidates = query.trim().length >= 2;
+      isSearchingCandidates = !useHybridPlugin && query.trim().length >= 2;
 
-      renderSearchTabsBar(query);
-      showTabContent();
+      if (useHybridPlugin) {
+        const builtinTabs = document.getElementById('searchTabsBar');
+        const builtinCandView = document.getElementById('searchCandidatesView');
+        if (builtinTabs) builtinTabs.style.display = 'none';
+        if (builtinCandView) builtinCandView.style.display = 'none';
+        const tableEl = document.getElementById('tracksTableContainer');
+        if (tableEl) tableEl.style.display = 'block';
+      } else {
+        renderSearchTabsBar(query);
+        showTabContent();
+      }
 
       // 1. Поиск по локальной фонотеке
       const localPromise = fetchTracks(query, 100, 0).then((results) => {
@@ -74,12 +85,18 @@ export function setupSearch() {
         currentLibraryResults = results || [];
         updateState('tracks', currentLibraryResults);
         renderTracksTable(currentLibraryResults, 'tracksTableContainer');
-        renderSearchTabsBar(query);
+        if (useHybridPlugin) {
+          window.dispatchEvent(new CustomEvent('search:performed', {
+            detail: { query, localResults: currentLibraryResults }
+          }));
+        } else {
+          renderSearchTabsBar(query);
+        }
       });
 
-      // 2. Поиск по внешним источникам сервера (если запрос от 2 символов)
+      // 2. Поиск по внешним источникам сервера (если плагин гибридного поиска не активен)
       let networkPromise = Promise.resolve();
-      if (query.trim().length >= 2) {
+      if (!useHybridPlugin && query.trim().length >= 2) {
         candidateAbortController = new AbortController();
         networkPromise = searchCandidates('', '', query.trim(), 20, {
           signal: candidateAbortController.signal
@@ -147,6 +164,7 @@ export function setupSearch() {
     const sentinel = document.getElementById('tracksScrollSentinel');
     if (sentinel) sentinel.style.display = 'none';
 
+    window.dispatchEvent(new CustomEvent('search:cleared'));
     loadLibraryTracks(true);
   }
 

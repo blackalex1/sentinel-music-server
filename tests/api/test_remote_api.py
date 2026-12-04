@@ -159,12 +159,18 @@ def test_remote_playback_session_handoff(client, db_session):
 
 
 def test_remote_websocket_lifecycle(client, auth_user_and_token):
-    """Тестирует полный жизненный цикл WebSocket-соединения Sentinel Connect."""
+    """Тестирует полный жизненный цикл WebSocket-соединения Sentinel Connect через одноразовый тикет."""
+    from starlette.websockets import WebSocketDisconnect
+
     user, token = auth_user_and_token
     device_id = "test_pc_ws_1"
 
+    ticket_res = client.post("/api/remote/ws-ticket", headers={"Authorization": f"Bearer {token}"})
+    assert ticket_res.status_code == 200
+    ws_ticket = ticket_res.json()["ticket"]
+
     with client.websocket_connect(
-        f"/api/remote/ws?token={token}&device_id={device_id}&device_name=MyDesktop&device_type=player"
+        f"/api/remote/ws?ticket={ws_ticket}&device_id={device_id}&device_name=MyDesktop&device_type=player"
     ) as ws:
         # 1. Приветственное сообщение
         welcome = ws.receive_json()
@@ -213,21 +219,34 @@ def test_remote_websocket_lifecycle(client, auth_user_and_token):
     devs_after = remote_manager.get_user_devices(user.id)
     assert not any(d["id"] == device_id for d in devs_after)
 
+    # 6. Повторное использование того же одноразового WS-тикета должно отклоняться с кодом 1008
+    with client.websocket_connect(
+        f"/api/remote/ws?ticket={ws_ticket}&device_id={device_id}"
+    ) as ws_reuse:
+        err = ws_reuse.receive_json()
+        assert err["type"] == "error"
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws_reuse.receive_json()
+        assert exc.value.code == 1008
+
 
 def test_remote_websocket_command_routing_between_clients(client, auth_user_and_token):
-    """Тестирует доставку команд между двумя клиентами одного аккаунта через WebSocket."""
+    """Тестирует доставку команд между двумя клиентами одного аккаунта через WebSocket (Bearer header)."""
     user, token = auth_user_and_token
     dev_pc_id = "ws_player_pc"
     dev_phone_id = "ws_remote_phone"
+    ws_headers = {"Authorization": f"Bearer {token}"}
 
     with client.websocket_connect(
-        f"/api/remote/ws?token={token}&device_id={dev_pc_id}&device_name=LivingRoomPC&device_type=player"
+        f"/api/remote/ws?device_id={dev_pc_id}&device_name=LivingRoomPC&device_type=player",
+        headers=ws_headers,
     ) as ws_pc:
         # PC получает welcome
         ws_pc.receive_json()
 
         with client.websocket_connect(
-            f"/api/remote/ws?token={token}&device_id={dev_phone_id}&device_name=MyPhone&device_type=remote"
+            f"/api/remote/ws?device_id={dev_phone_id}&device_name=MyPhone&device_type=remote",
+            headers=ws_headers,
         ) as ws_phone:
             # Phone получает welcome
             ws_phone.receive_json()
@@ -256,7 +275,7 @@ def test_remote_websocket_auth_rejection(client):
     from starlette.websockets import WebSocketDisconnect
 
     with client.websocket_connect(
-        "/api/remote/ws?token=non_existent_fake_token&device_id=fake_dev"
+        "/api/remote/ws?ticket=non_existent_fake_ticket&device_id=fake_dev"
     ) as ws:
         err = ws.receive_json()
         assert err["type"] == "error"
@@ -280,12 +299,14 @@ def test_remote_party_mode_lifecycle_and_sync(client, auth_user_and_token):
     dev_guest_id = "party_guest_phone"
 
     with client.websocket_connect(
-        f"/api/remote/ws?token={token}&device_id={dev_host_id}&device_name=HostPC&device_type=player"
+        f"/api/remote/ws?device_id={dev_host_id}&device_name=HostPC&device_type=player",
+        headers=auth_headers,
     ) as ws_host:
         ws_host.receive_json()  # welcome
 
         with client.websocket_connect(
-            f"/api/remote/ws?token={token}&device_id={dev_guest_id}&device_name=GuestPhone&device_type=player"
+            f"/api/remote/ws?device_id={dev_guest_id}&device_name=GuestPhone&device_type=player",
+            headers=auth_headers,
         ) as ws_guest:
             ws_guest.receive_json()  # welcome
             ws_host.receive_json()   # devices_update

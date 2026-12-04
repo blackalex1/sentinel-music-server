@@ -38,7 +38,7 @@ class MusicEventHandler(FileSystemEventHandler):
 
     def on_deleted(self, event: FileSystemEvent):
         if not event.is_directory and self._is_audio(event.src_path):
-            self.watcher.handle_deleted_file(event.src_path)
+            self.watcher.queue_deleted_file(event.src_path)
 
     def on_moved(self, event: FileSystemEvent):
         dest_path = getattr(event, "dest_path", None)
@@ -69,6 +69,7 @@ class MusicLibraryWatcher:
 
         self._observer: Optional[Observer] = None
         self._pending_files: Dict[str, Tuple[float, int]] = {}  # path -> (last_seen_ts, file_size)
+        self._pending_deletions: Dict[str, float] = {}  # path -> deleted_event_ts
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._worker_thread: Optional[threading.Thread] = None
@@ -78,7 +79,8 @@ class MusicLibraryWatcher:
 
     def add_callback(self, cb: Callable[[str], None]):
         """Регистрирует callback-функцию при успешном добавлении трека."""
-        self._callbacks.append(cb)
+        with self._lock:
+            self._callbacks.append(cb)
 
     def queue_file(self, file_path: str):
         """Добавляет или обновляет файл в очереди ожидания стабилизации."""
@@ -89,7 +91,15 @@ class MusicLibraryWatcher:
             size = 0
 
         with self._lock:
+            self._pending_deletions.pop(abs_path, None)
             self._pending_files[abs_path] = (time.time(), size)
+
+    def queue_deleted_file(self, file_path: str):
+        """Ставит удаление файла в отложенную очередь, защищая от атомарного перезаписывания тегов."""
+        abs_path = os.path.abspath(file_path)
+        with self._lock:
+            self._pending_files.pop(abs_path, None)
+            self._pending_deletions[abs_path] = time.time()
 
     def handle_deleted_file(self, file_path: str):
         """Обрабатывает удаление аудиофайла с диска (например, через rm в терминале)."""
@@ -233,13 +243,28 @@ class MusicLibraryWatcher:
                         except Exception as ae:
                             print(f"[Watchdog] Не удалось извлечь аудиохарактеристики: {ae}")
 
-                        for cb in self._callbacks:
+                        with self._lock:
+                            callbacks_snapshot = list(self._callbacks)
+                        for cb in callbacks_snapshot:
                             try:
                                 cb(path)
                             except Exception as e:
                                 print(f"[Watchdog] Ошибка в callback: {e}")
             finally:
                 db.close()
+
+        # Отложенная обработка удалений, если файл не появился заново после grace-периода
+        to_delete = []
+        del_now = time.time()
+        grace_seconds = max(self.debounce_seconds, 1.0)
+        with self._lock:
+            for d_path, ts in list(self._pending_deletions.items()):
+                if del_now - ts >= grace_seconds:
+                    del self._pending_deletions[d_path]
+                    to_delete.append(d_path)
+        for d_path in to_delete:
+            if not os.path.exists(d_path):
+                self.handle_deleted_file(d_path)
 
         return indexed_count
 
@@ -250,7 +275,7 @@ class MusicLibraryWatcher:
                 self.process_pending_files()
             except Exception as e:
                 print(f"[Watchdog Worker Error]: {e}")
-            time.sleep(1.0)
+            self._stop_event.wait(1.0)
 
     def start(self, music_dir: Optional[str] = None, debounce_seconds: Optional[float] = None) -> bool:
         """Запускает фоновое наблюдение за каталогом музыки."""
@@ -295,6 +320,7 @@ class MusicLibraryWatcher:
 
         with self._lock:
             self._pending_files.clear()
+            self._pending_deletions.clear()
 
         print("[Watchdog] Наблюдение остановлено.")
 

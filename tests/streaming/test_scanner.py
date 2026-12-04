@@ -35,7 +35,10 @@ def test_scan_single_file_upgrades_existing_track_and_removes_old_file(tmp_path,
     3. Сканер обновляет существующий трек до FLAC, не создает дубликат и удаляет старый MP3.
     """
     from streaming.scanner import scan_single_file
+    from core.config import settings
     from database.models import UserReaction
+
+    monkeypatch.setattr(settings, "MUSIC_DIR", str(tmp_path))
 
     saved_dir = tmp_path / "Saved_Discoveries"
     saved_dir.mkdir(parents=True, exist_ok=True)

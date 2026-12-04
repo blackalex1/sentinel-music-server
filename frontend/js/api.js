@@ -2,7 +2,7 @@
  * Модуль клиентских REST API запросов.
  */
 
-import { API_BASE, getAuthToken, clearAuthToken, getServerHost } from './config.js';
+import { API_BASE, getAuthToken, clearAuthToken, getServerHost, getMediaToken, setMediaToken, isMediaTokenStale } from './config.js';
 
 export function getApiBase() {
   return (typeof getServerHost === 'function' ? getServerHost() : null) || API_BASE;
@@ -73,6 +73,31 @@ export async function fetchQrHosts() {
   return res.json();
 }
 
+export async function ensureMediaToken(forceRefresh = false) {
+  if (!getAuthToken()) return '';
+  if (!forceRefresh && !isMediaTokenStale()) {
+    return getMediaToken();
+  }
+  try {
+    const res = await apiFetch('/api/auth/media-ticket', { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.media_token) {
+        setMediaToken(data.media_token);
+        return data.media_token;
+      }
+    }
+  } catch (_) {}
+  return getMediaToken();
+}
+
+export async function fetchWsTicket() {
+  const res = await apiFetch('/api/remote/ws-ticket', { method: 'POST' });
+  if (!res.ok) return '';
+  const data = await res.json().catch(() => null);
+  return (data && data.ticket) ? data.ticket : '';
+}
+
 export async function fetchTracks(query = '', limit = 50, offset = 0, sort = 'recent', mood = null) {
   const effectiveLimit = query ? Math.min(limit, 100) : limit;
   let path = query
@@ -131,6 +156,21 @@ export async function createPlaylist(title) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ title })
   });
+  return res.json();
+}
+
+export async function renamePlaylist(playlistId, title, description = undefined) {
+  const body = { title };
+  if (description !== undefined) body.description = description;
+  const res = await apiFetch(`/api/playlists/${playlistId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Ошибка сервера' }));
+    throw new Error(err.detail || 'Не удалось переименовать плейлист');
+  }
   return res.json();
 }
 

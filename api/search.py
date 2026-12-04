@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from database.db import get_db
-from database.models import User
+from database.models import User, apply_user_reactions_to_tracks
 from database.search_index import search_tracks
 from api.deps import get_current_user
 
@@ -21,4 +21,5 @@ def search_tracks_endpoint(
     Быстрый полнотекстовый поиск по названию, артисту, альбому и текстам песен.
     Включает поддержку русской морфологии (е/ё, окончания, опечатки) и транслитерации.
     """
-    return search_tracks(db, q, limit=limit, offset=offset)
+    tracks = search_tracks(db, q, limit=limit, offset=offset)
+    return apply_user_reactions_to_tracks(db, tracks, current_user.id)

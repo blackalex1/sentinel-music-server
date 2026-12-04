@@ -95,19 +95,30 @@ def init_search_index(engine: Engine):
         except Exception as e:
             print(f"[SearchIndex] PostgreSQL pg_trgm инициализация: {e}")
 
-        # Создаем GIN-триграммные индексы для ускорения ILIKE и word_similarity
+        # Создаем GIN-триграммные и функциональные индексы для ускорения LIKE и word_similarity
         trgm_indexes = [
             ("idx_tracks_artist_trgm", "CREATE INDEX IF NOT EXISTS idx_tracks_artist_trgm ON tracks USING gin (artist gin_trgm_ops);"),
             ("idx_tracks_title_trgm", "CREATE INDEX IF NOT EXISTS idx_tracks_title_trgm ON tracks USING gin (title gin_trgm_ops);"),
             ("idx_tracks_album_trgm", "CREATE INDEX IF NOT EXISTS idx_tracks_album_trgm ON tracks USING gin (album gin_trgm_ops);"),
+            ("idx_tracks_artist_norm_trgm", "CREATE INDEX IF NOT EXISTS idx_tracks_artist_norm_trgm ON tracks USING gin ((replace(lower(artist), 'ё', 'е')) gin_trgm_ops);"),
+            ("idx_tracks_title_norm_trgm", "CREATE INDEX IF NOT EXISTS idx_tracks_title_norm_trgm ON tracks USING gin ((replace(lower(title), 'ё', 'е')) gin_trgm_ops);"),
+            ("idx_tracks_combined_norm_trgm", "CREATE INDEX IF NOT EXISTS idx_tracks_combined_norm_trgm ON tracks USING gin (((replace(lower(artist), 'ё', 'е') || ' ' || replace(lower(title), 'ё', 'е'))) gin_trgm_ops);"),
         ]
         for idx_name, sql in trgm_indexes:
             try:
                 conn.exec_driver_sql(sql)
                 conn.commit()
             except Exception as e:
-                # В SQLite или при отсутствующей таблице не прерываем работу
-                pass
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                print(f"[SearchIndex] Не удалось создать индекс {idx_name}: {e}")
+
+
+def _escape_like(value: str) -> str:
+    """Экранирует спецсимволы LIKE (% и _ и \\)."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def extract_search_terms(query_str: str) -> Set[str]:
@@ -200,20 +211,24 @@ def search_tracks(db: Session, query_str: str, limit: int = 50, offset: int = 0)
 
     conditions = []
 
+    esc_norm_q = _escape_like(norm_q)
+    esc_switched_q = _escape_like(switched_q)
+
     # 1. Мульти-токенный поиск (когда запрос содержит и исполнителя, и песню, например "Queen Rhapsody")
     if len(raw_tokens) > 1:
-        conditions.append(and_(*[combined_text.like(f"%{tok}%") for tok in raw_tokens]))
+        conditions.append(and_(*[combined_text.like(f"%{_escape_like(tok)}%", escape="\\") for tok in raw_tokens]))
     if len(switched_tokens) > 1:
-        conditions.append(and_(*[combined_text.like(f"%{tok}%") for tok in switched_tokens]))
+        conditions.append(and_(*[combined_text.like(f"%{_escape_like(tok)}%", escape="\\") for tok in switched_tokens]))
 
     # 2. Поиск по терминам, синонимам раскладки и транслитерации
     for term in search_terms:
+        esc_term = _escape_like(term)
         term_conds = [
-            norm_artist.like(f"%{term}%"),
-            norm_title.like(f"%{term}%"),
-            norm_album.like(f"%{term}%"),
-            norm_lyrics.like(f"%{term}%"),
-            combined_text.like(f"%{term}%"),
+            norm_artist.like(f"%{esc_term}%", escape="\\"),
+            norm_title.like(f"%{esc_term}%", escape="\\"),
+            norm_album.like(f"%{esc_term}%", escape="\\"),
+            norm_lyrics.like(f"%{esc_term}%", escape="\\"),
+            combined_text.like(f"%{esc_term}%", escape="\\"),
         ]
         if is_postgres:
             term_conds.append(func.word_similarity(term, combined_text) > 0.38)
@@ -221,40 +236,41 @@ def search_tracks(db: Session, query_str: str, limit: int = 50, offset: int = 0)
 
     # Релевантное ранжирование: точные совпадения по названию и артисту идут первыми
     score_clauses = [
-        case((norm_artist.like(f"{norm_q}%"), 100), else_=0),
-        case((norm_artist.like(f"%{norm_q}%"), 60), else_=0),
-        case((norm_title.like(f"{norm_q}%"), 80), else_=0),
-        case((norm_title.like(f"%{norm_q}%"), 40), else_=0),
-        case((norm_album.like(f"%{norm_q}%"), 20), else_=0),
-        case((norm_lyrics.like(f"%{norm_q}%"), 15), else_=0),
-        case((combined_text.like(f"%{norm_q}%"), 70), else_=0),
+        case((norm_artist.like(f"{esc_norm_q}%", escape="\\"), 100), else_=0),
+        case((norm_artist.like(f"%{esc_norm_q}%", escape="\\"), 60), else_=0),
+        case((norm_title.like(f"{esc_norm_q}%", escape="\\"), 80), else_=0),
+        case((norm_title.like(f"%{esc_norm_q}%", escape="\\"), 40), else_=0),
+        case((norm_album.like(f"%{esc_norm_q}%", escape="\\"), 20), else_=0),
+        case((norm_lyrics.like(f"%{esc_norm_q}%", escape="\\"), 15), else_=0),
+        case((combined_text.like(f"%{esc_norm_q}%", escape="\\"), 70), else_=0),
     ]
 
     # Бонус за совпадение с инвертированной раскладкой
     if switched_q != norm_q:
         score_clauses.extend([
-            case((norm_artist.like(f"{switched_q}%"), 80), else_=0),
-            case((norm_artist.like(f"%{switched_q}%"), 50), else_=0),
-            case((norm_title.like(f"{switched_q}%"), 70), else_=0),
-            case((norm_title.like(f"%{switched_q}%"), 35), else_=0),
-            case((combined_text.like(f"%{switched_q}%"), 55), else_=0),
+            case((norm_artist.like(f"{esc_switched_q}%", escape="\\"), 80), else_=0),
+            case((norm_artist.like(f"%{esc_switched_q}%", escape="\\"), 50), else_=0),
+            case((norm_title.like(f"{esc_switched_q}%", escape="\\"), 70), else_=0),
+            case((norm_title.like(f"%{esc_switched_q}%", escape="\\"), 35), else_=0),
+            case((combined_text.like(f"%{esc_switched_q}%", escape="\\"), 55), else_=0),
         ])
 
     # Бонус за мульти-токенное попадание артист + название
     if len(raw_tokens) > 1:
-        score_clauses.append(case((and_(*[combined_text.like(f"%{tok}%") for tok in raw_tokens]), 120), else_=0))
+        score_clauses.append(case((and_(*[combined_text.like(f"%{_escape_like(tok)}%", escape="\\") for tok in raw_tokens]), 120), else_=0))
     if len(switched_tokens) > 1:
-        score_clauses.append(case((and_(*[combined_text.like(f"%{tok}%") for tok in switched_tokens]), 100), else_=0))
+        score_clauses.append(case((and_(*[combined_text.like(f"%{_escape_like(tok)}%", escape="\\") for tok in switched_tokens]), 100), else_=0))
 
     if is_postgres:
         score_clauses.append(func.word_similarity(norm_q, combined_text) * 35)
 
     for term in search_terms:
-        score_clauses.append(case((norm_artist.like(f"{term}%"), 60), else_=0))
-        score_clauses.append(case((norm_artist.like(f"%{term}%"), 40), else_=0))
-        score_clauses.append(case((norm_title.like(f"{term}%"), 50), else_=0))
-        score_clauses.append(case((norm_title.like(f"%{term}%"), 30), else_=0))
-        score_clauses.append(case((norm_lyrics.like(f"%{term}%"), 10), else_=0))
+        esc_term = _escape_like(term)
+        score_clauses.append(case((norm_artist.like(f"{esc_term}%", escape="\\"), 60), else_=0))
+        score_clauses.append(case((norm_artist.like(f"%{esc_term}%", escape="\\"), 40), else_=0))
+        score_clauses.append(case((norm_title.like(f"{esc_term}%", escape="\\"), 50), else_=0))
+        score_clauses.append(case((norm_title.like(f"%{esc_term}%", escape="\\"), 30), else_=0))
+        score_clauses.append(case((norm_lyrics.like(f"%{esc_term}%", escape="\\"), 10), else_=0))
         if is_postgres:
             score_clauses.append(func.word_similarity(term, combined_text) * 20)
 

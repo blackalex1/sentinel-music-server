@@ -36,10 +36,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Setup Python 3.11
+      - name: Setup Python 3.12
         uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
         with:
-          python-version: '3.11'
+          python-version: '3.12'
           cache: 'pip'
 
       - name: Install dependencies
@@ -55,7 +55,7 @@ jobs:
           PLUGINS_DIR: plugins
         run: |
           mkdir -p /tmp/sentinel_ci_music
-          pytest tests/ -v
+          pytest tests/ plugins/ -v
 
   build-docker:
     name: Build Docker Container

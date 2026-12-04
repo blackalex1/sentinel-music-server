@@ -8,6 +8,7 @@ from sqlalchemy import func, or_, and_, not_, case
 
 from database.models import Track
 from database.db import SessionLocal
+from database.vector_index import sync_track_embedding_vec
 from recommendations.embeddings import extract_audio_features, serialize_vector
 from recommendations.loudness import measure_track_loudness
 from recommendations.mood import apply_mood_filter
@@ -133,6 +134,7 @@ class LibraryAnalyzer:
                 self.current_track = label
 
             self._apply_audio_features(track)
+            sync_track_embedding_vec(db, track)
             db.commit()
 
             with self._lock:
@@ -156,7 +158,8 @@ class LibraryAnalyzer:
                         Track.bpm.is_(None),
                         Track.energy.is_(None),
                         Track.valence.is_(None),
-                        Track.loudness_lufs.is_(None)
+                        Track.loudness_lufs.is_(None),
+                        Track.embedding_json.is_(None),
                     ))
                     with self._lock:
                         failed = set(self._failed_track_ids)
@@ -187,7 +190,7 @@ class LibraryAnalyzer:
                             tid = futures[future]
                             print(f"[Analyzer Error]: Непредвиденная ошибка воркера для трека #{tid}: {fe}")
 
-                time.sleep(0.01)
+                self._stop_event.wait(0.01)
 
         finally:
             with self._lock:
@@ -203,6 +206,7 @@ class LibraryAnalyzer:
 
         try:
             self._apply_audio_features(track)
+            sync_track_embedding_vec(db, track)
             db.commit()
             db.refresh(track)
             return track

@@ -8,6 +8,17 @@ from database.models import Track
 from core.security import is_safe_track_file_path
 
 
+def _has_dir_segment(file_path: str | None, segment_name: str) -> bool:
+    if not file_path:
+        return False
+    target = segment_name.lower()
+    return target in {p.lower() for p in Path(str(file_path)).parts[:-1]}
+
+
+def _escape_like_prefix(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def sanitize_str(val: Optional[str]) -> Optional[str]:
     """Удаляет NUL (0x00) байты, несовместимые с PostgreSQL."""
     if val is None:
@@ -126,14 +137,14 @@ def scan_single_file(file_path: str, db: Session) -> Optional[Track]:
                 return is_lossless + (bitrate or 0) * 1000 + (fsize or 0)
 
             new_score = quality_score(meta.get("audio_format"), meta.get("bitrate"), meta.get("file_size"))
-            is_new_buffer = "discovery_buffer" in full_path.lower() or "saved_discoveries" in full_path.lower()
+            is_new_buffer = _has_dir_segment(full_path, "discovery_buffer") or _has_dir_segment(full_path, "saved_discoveries")
 
             # 1. Проверяем кандидатов: если существующий трек в Saved_Discoveries или discovery_buffer —
             # обновляем его при лучшем качестве нового файла или замене на библиотечный
             for cand in existing_candidates:
                 cand_score = quality_score(cand.audio_format, cand.bitrate, cand.file_size)
-                is_cand_saved = "saved_discoveries" in (cand.file_path or "").lower()
-                is_cand_buffer = "discovery_buffer" in (cand.file_path or "").lower() or cand.is_discovery
+                is_cand_saved = _has_dir_segment(cand.file_path, "saved_discoveries")
+                is_cand_buffer = _has_dir_segment(cand.file_path, "discovery_buffer") or cand.is_discovery
 
                 if is_cand_saved or is_cand_buffer:
                     if new_score > cand_score or not is_new_buffer:
@@ -143,7 +154,7 @@ def scan_single_file(file_path: str, db: Session) -> Optional[Track]:
                         cand.bitrate = meta.get("bitrate") or cand.bitrate
                         cand.duration = meta.get("duration") or cand.duration
                         cand.file_size = meta.get("file_size") or cand.file_size
-                        cand.is_discovery = "discovery_buffer" in full_path.lower()
+                        cand.is_discovery = _has_dir_segment(full_path, "discovery_buffer")
                         if meta.get("album"):
                             cand.album = meta["album"]
                         if meta.get("year"):
@@ -159,7 +170,7 @@ def scan_single_file(file_path: str, db: Session) -> Optional[Track]:
                             from streaming.streamer import is_track_streaming, schedule_delayed_removal
                             if is_track_streaming(cand.id, file_path=old_path):
                                 print(f"[Scanner] Трек #{cand.id} сейчас активно стримится. Откладываем удаление старого файла: {old_path}")
-                                schedule_delayed_removal(old_path, delay_seconds=300)
+                                schedule_delayed_removal(old_path, delay_seconds=300, track_id=cand.id)
                             else:
                                 try:
                                     os.remove(old_path)
@@ -180,7 +191,7 @@ def scan_single_file(file_path: str, db: Session) -> Optional[Track]:
                         except Exception:
                             pass
 
-                        print(f"[Scanner] [❤️ Upgrade] Трек #{cand.id} '{cand.artist} - {cand.title}' успешно обновлен до {cand.audio_format.upper()} ({cand.bitrate} kbps).")
+                        print(f"[Scanner] [❤️ Upgrade] Трек #{cand.id} '{cand.artist} - {cand.title}' успешно обновлен до {(cand.audio_format or '').upper()} ({cand.bitrate} kbps).")
                         return cand
 
             # 2. Если новый файл — из буфера (discovery), а в фонотеке уже есть постоянный трек:
@@ -198,7 +209,7 @@ def scan_single_file(file_path: str, db: Session) -> Optional[Track]:
             # где пользователь сможет визуально сравнить спектры/битрейты и выбрать, какую версию сохранить.
             print(f"[Scanner] [Дубликат] Обнаружена новая версия трека '{artist} - {title}' ({meta.get('audio_format')}, {meta.get('bitrate')} kbps). Добавлен в фонотеку для выбора в «Дубликаты».")
 
-    meta["is_discovery"] = "discovery_buffer" in full_path.lower()
+    meta["is_discovery"] = _has_dir_segment(full_path, "discovery_buffer")
     track = Track(**meta)
     db.add(track)
     db.commit()
@@ -260,11 +271,28 @@ def cleanup_missing_tracks(music_dir: Optional[str] = None, db: Session = None) 
     from database.models import PlayHistory, UserReaction, PlaylistTrack
 
     query = db.query(Track)
+    norm_bases: list[str] = []
     if music_dir:
         abs_music = os.path.abspath(music_dir)
-        query = query.filter(Track.file_path.ilike(f"%{music_dir}%") | Track.file_path.ilike(f"%{abs_music}%"))
+        esc_raw = _escape_like_prefix(music_dir)
+        esc_abs = _escape_like_prefix(abs_music)
+        query = query.filter(
+            Track.file_path.ilike(f"{esc_raw}%", escape="\\")
+            | Track.file_path.ilike(f"{esc_abs}%", escape="\\")
+        )
+        norm_bases = [
+            os.path.normcase(music_dir.rstrip("/\\")),
+            os.path.normcase(abs_music.rstrip("/\\")),
+        ]
 
     tracks = query.all()
+    if norm_bases:
+        filtered = []
+        for t in tracks:
+            tp = os.path.normcase(str(t.file_path or ""))
+            if any(tp == base or tp.startswith(base + os.sep) or tp.startswith(base + "/") or tp.startswith(base + "\\") for base in norm_bases):
+                filtered.append(t)
+        tracks = filtered
     missing_tracks = []
     missing_ids = []
 

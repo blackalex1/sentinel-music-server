@@ -1,7 +1,9 @@
 import os
 import json
+import time
+import threading
 import subprocess
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 
 
 def extract_audio_features(file_path: str, offset_seconds: float = 30.0, duration_seconds: float = 30.0) -> Dict[str, Any]:
@@ -166,14 +168,55 @@ from core.vectors import (  # noqa: F401
 )
 
 
+_CENTROID_CACHE: Dict[Tuple[int, Optional[str]], Tuple[float, Tuple[int, int, int, int, int], List[float]]] = {}
+_CENTROID_CACHE_LOCK = threading.Lock()
+_CENTROID_CACHE_TTL = 300.0
+
+
+def invalidate_centroid_cache() -> None:
+    """Сбрасывает кэш центроида вкуса пользователя."""
+    with _CENTROID_CACHE_LOCK:
+        _CENTROID_CACHE.clear()
+
+
 def compute_user_taste_centroid(db, mood: Optional[str] = None) -> List[float]:
     """
     Вычисляет математический центроид вкуса пользователя (User Taste Centroid)
     по всей коллекции треков с учетом лайков, истории прослушиваний и настроения.
+    Кэшируется с проверкой актуальности счетчиков в БД.
     """
     import math
+    from sqlalchemy import func, case
     from database.models import Track, UserReaction, PlayHistory
     from database.mood import apply_mood_filter
+
+    bind_id = id(db.get_bind()) if hasattr(db, "get_bind") else 0
+    cache_key = (bind_id, mood or "default")
+
+    track_cnt = db.query(func.count(Track.id)).filter(Track.is_discovery == False).scalar() or 0
+    react_row = db.query(
+        func.count(case((UserReaction.is_liked == True, 1))).label("likes"),
+        func.count(case((UserReaction.is_disliked == True, 1))).label("dislikes"),
+    ).first()
+    play_row = db.query(
+        func.count(case((PlayHistory.completed == True, 1))).label("completes"),
+        func.count(case((PlayHistory.skipped == True, 1))).label("skips"),
+    ).first()
+    fingerprint = (
+        int(track_cnt),
+        int(react_row.likes or 0) if react_row else 0,
+        int(react_row.dislikes or 0) if react_row else 0,
+        int(play_row.completes or 0) if play_row else 0,
+        int(play_row.skips or 0) if play_row else 0,
+    )
+
+    now = time.time()
+    with _CENTROID_CACHE_LOCK:
+        cached = _CENTROID_CACHE.get(cache_key)
+        if cached:
+            ts, cached_fp, cached_vec = cached
+            if cached_fp == fingerprint and (now - ts) < _CENTROID_CACHE_TTL:
+                return list(cached_vec)
 
     liked_ids = {
         r[0] for r in db.query(UserReaction.track_id).filter(UserReaction.is_liked == True).all()
@@ -211,8 +254,10 @@ def compute_user_taste_centroid(db, mood: Optional[str] = None) -> List[float]:
 
     tracks = query.all()
     if not tracks:
-        default_v = [0.667, 0.5, 0.5, 0.5] + [0.0] * 12
-        return normalize_vector(default_v)
+        default_v = normalize_vector([0.667, 0.5, 0.5, 0.5] + [0.0] * 12)
+        with _CENTROID_CACHE_LOCK:
+            _CENTROID_CACHE[cache_key] = (now, fingerprint, list(default_v))
+        return default_v
 
     accumulated = [0.0] * 16
     total_weight = 0.0
@@ -244,11 +289,16 @@ def compute_user_taste_centroid(db, mood: Optional[str] = None) -> List[float]:
         total_weight += w
 
     if total_weight <= 0.0:
-        default_v = [0.667, 0.5, 0.5, 0.5] + [0.0] * 12
-        return normalize_vector(default_v)
+        result = normalize_vector([0.667, 0.5, 0.5, 0.5] + [0.0] * 12)
+    else:
+        mean_vec = [accumulated[i] / total_weight for i in range(16)]
+        result = normalize_vector(mean_vec)
 
-    mean_vec = [accumulated[i] / total_weight for i in range(16)]
-    return normalize_vector(mean_vec)
+    with _CENTROID_CACHE_LOCK:
+        if len(_CENTROID_CACHE) >= 32:
+            _CENTROID_CACHE.clear()
+        _CENTROID_CACHE[cache_key] = (now, fingerprint, list(result))
+    return result
 
 
 def update_session_drift_vector(

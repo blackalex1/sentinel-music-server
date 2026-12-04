@@ -1,7 +1,8 @@
 import os
+from pathlib import Path
 import pytest
-from lyrics.parser import parse_lrc
-from lyrics.storage import get_or_fetch_lyrics
+from plugins.lyrics.parser import parse_lrc
+from plugins.lyrics.plugin import LyricsPlugin
 
 
 def test_parse_lrc_accuracy():
@@ -30,12 +31,16 @@ def test_parse_lrc_accuracy():
     assert lines[2]["time_ms"] == 75250
 
 
-def test_lyrics_storage_cache_layers(sample_track, db_session, tmp_path):
+@pytest.mark.asyncio
+async def test_lyrics_storage_cache_layers(sample_track, db_session, monkeypatch):
+    plugin = LyricsPlugin()
+    monkeypatch.setattr(plugin, "_commit_db", lambda track: db_session.commit())
+
     # 1. Если текст уже сохранен в БД
     sample_track.lyrics_synced = "[00:01.00]Cached in database"
     db_session.commit()
 
-    is_synced, lines, raw = get_or_fetch_lyrics(sample_track, db_session)
+    is_synced, lines, raw = await plugin.get_lyrics_for_track(sample_track)
     assert is_synced is True
     assert len(lines) == 1
     assert lines[0]["text"] == "Cached in database"
@@ -44,14 +49,17 @@ def test_lyrics_storage_cache_layers(sample_track, db_session, tmp_path):
     sample_track.lyrics_synced = None
     db_session.commit()
 
-    lrc_file = tmp_path / "test_song.lrc"
+    base, _ = os.path.splitext(sample_track.file_path)
+    lrc_file = Path(base + ".lrc")
     lrc_file.write_text("[00:02.50]Cached in local file", encoding="utf-8")
-
-    is_synced2, lines2, raw2 = get_or_fetch_lyrics(sample_track, db_session)
-    assert is_synced2 is True
-    assert lines2[0]["text"] == "Cached in local file"
-    # Должно было автоматически сохраниться в БД
-    assert sample_track.lyrics_synced is not None
+    try:
+        is_synced2, lines2, raw2 = await plugin.get_lyrics_for_track(sample_track)
+        assert is_synced2 is True
+        assert lines2[0]["text"] == "Cached in local file"
+        # Должно было автоматически сохраниться в БД
+        assert sample_track.lyrics_synced is not None
+    finally:
+        lrc_file.unlink(missing_ok=True)
 
 
 def test_lyrics_api_endpoint(client, auth_headers, sample_track):
@@ -69,16 +77,12 @@ def test_lyrics_api_endpoint(client, auth_headers, sample_track):
     assert bad_res.status_code == 404
 
 
-def test_lyrics_refresh_endpoint(client, auth_headers, sample_track, tmp_path, db_session, monkeypatch):
+def test_lyrics_refresh_endpoint(client, auth_headers, sample_track, db_session, monkeypatch):
     """Проверяет сброс кэша и повторный поиск текста песни через /api/lyrics/{id}/refresh."""
     from plugin_system.manager import plugin_manager
     from unittest.mock import AsyncMock
-    import lyrics.storage as storage_module
-    import api.lyrics as lyrics_api_mod
 
-    monkeypatch.setattr(plugin_manager, "get_track_lyrics", AsyncMock(return_value=(False, [], None)))
-    monkeypatch.setattr(storage_module, "get_or_fetch_lyrics", lambda t, db: (False, [], None))
-    monkeypatch.setattr(lyrics_api_mod, "get_or_fetch_lyrics", lambda t, db: (False, [], None))
+    monkeypatch.setattr(plugin_manager, "get_track_lyrics", AsyncMock(return_value=(False, [], "")))
 
     # Записываем старый текст в БД и локальный .lrc файл
     sample_track.lyrics_synced = "[00:01.00]Old Text"

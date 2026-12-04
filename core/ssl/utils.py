@@ -53,14 +53,25 @@ def generate_self_signed_cert(domain: str = "localhost") -> tuple[bool, str]:
         )
 
         SSL_CERT_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with open(SSL_KEY_PATH, "wb") as f:
+        tmp_key = SSL_KEY_PATH.with_suffix(".key.tmp")
+        tmp_cert = SSL_CERT_PATH.with_suffix(".cert.tmp")
+        with open(tmp_key, "wb") as f:
             f.write(key.private_bytes(
                 encoding=serialization.Encoding.PEM,
                 format=serialization.PrivateFormat.TraditionalOpenSSL,
                 encryption_algorithm=serialization.NoEncryption()
             ))
-        with open(SSL_CERT_PATH, "wb") as f:
+        with open(tmp_cert, "wb") as f:
             f.write(cert.public_bytes(serialization.Encoding.PEM))
+
+        os.replace(tmp_key, SSL_KEY_PATH)
+        os.replace(tmp_cert, SSL_CERT_PATH)
+
+        try:
+            os.chmod(SSL_CERT_PATH, 0o644)
+            os.chmod(SSL_KEY_PATH, 0o600)
+        except Exception:
+            pass
 
         return True, "Самоподписанный сертификат успешно создан."
     except Exception as e:
@@ -78,10 +89,15 @@ def request_ssl_cert(domain: str, email: str = "") -> tuple[bool, str]:
             return False, msg
 
         SSL_CERT_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with open(SSL_CERT_PATH, "w", encoding="utf-8") as f:
+        tmp_cert = SSL_CERT_PATH.with_suffix(".cert.tmp")
+        tmp_key = SSL_KEY_PATH.with_suffix(".key.tmp")
+        with open(tmp_cert, "w", encoding="utf-8") as f:
             f.write(cert_pem)
-        with open(SSL_KEY_PATH, "w", encoding="utf-8") as f:
+        with open(tmp_key, "w", encoding="utf-8") as f:
             f.write(key_pem)
+
+        os.replace(tmp_cert, SSL_CERT_PATH)
+        os.replace(tmp_key, SSL_KEY_PATH)
 
         try:
             os.chmod(SSL_CERT_PATH, 0o644)

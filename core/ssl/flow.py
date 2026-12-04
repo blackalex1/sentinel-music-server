@@ -46,16 +46,17 @@ def run_acme_flow(domain: str, email: str = "", use_staging: bool = False) -> Tu
             ACME_CHALLENGES[token] = key_authorization
             logging.info(f"[ACME Client] Опубликован ключ авторизации для токена: {token}")
 
-            # Инициация проверки Let's Encrypt
-            if not client.trigger_challenge(chal_url):
-                ACME_CHALLENGES.pop(token, None)
-                return False, "Не удалось уведомить ACME о готовности проверки", None, None
+            try:
+                # Инициация проверки Let's Encrypt
+                if not client.trigger_challenge(chal_url):
+                    return False, "Не удалось уведомить ACME о готовности проверки", None, None
 
-            # Ожидание проверки
-            success = client.poll_authorization(auth_url)
-            ACME_CHALLENGES.pop(token, None)
-            if not success:
-                return False, "Проверка владения доменом не пройдена. Убедитесь, что DNS домена указывает на внешний IP вашего сервера и открыт порт 80.", None, None
+                # Ожидание проверки
+                success = client.poll_authorization(auth_url)
+                if not success:
+                    return False, "Проверка владения доменом не пройдена. Убедитесь, что DNS домена указывает на внешний IP вашего сервера и открыт порт 80.", None, None
+            finally:
+                ACME_CHALLENGES.pop(token, None)
 
         # 3. Финализация заказа и генерация ключа домена
         domain_key = ec.generate_private_key(ec.SECP256R1())

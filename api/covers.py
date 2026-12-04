@@ -1,16 +1,28 @@
+import io
 import os
+import uuid
 import asyncio
 from typing import Optional, Tuple
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
+from core.config import get_data_dir
 from database.db import get_db
 from database.models import Track, User
 from core.security import is_safe_track_file_path
-from api.deps import get_current_user, get_current_admin_user, get_current_user_optional
+from api.deps import get_current_admin_user, get_media_user
 from plugin_system.manager import plugin_manager
 
 router = APIRouter(prefix="/covers", tags=["Обложки"])
+
+ALLOWED_THUMB_SIZES = (64, 128, 160, 256, 320, 512)
+
+
+def _normalize_thumb_size(size: Optional[int]) -> Optional[int]:
+    """Приводит запрошенный размер к ближайшему белому размеру миниатюры для защиты от раздувания диска."""
+    if not size or size < 32 or size > 1024:
+        return None
+    return min(ALLOWED_THUMB_SIZES, key=lambda bucket: abs(bucket - size))
 
 
 def extract_embedded_cover(file_path: str):
@@ -59,10 +71,6 @@ DEFAULT_COVER_SVG = (
 ).encode("utf-8")
 
 
-import io
-from core.config import settings
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
-
 def generate_thumbnail(data: bytes, mime: str, max_size: int = 160) -> Tuple[bytes, str]:
     """Быстрое масштабирование обложки до миниатюры (Pillow) для списков треков."""
     if not data or "svg" in (mime or "").lower():
@@ -83,10 +91,36 @@ def generate_thumbnail(data: bytes, mime: str, max_size: int = 160) -> Tuple[byt
         return data, mime
 
 
+def _read_bytes_sync(path: str) -> Optional[bytes]:
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except Exception:
+        return None
+
+
+def _write_bytes_atomic_sync(path: str, data: bytes) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp_path = f"{path}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with open(tmp_path, "wb") as f:
+            f.write(data)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+
+
 @router.get("/{track_id}")
 async def get_track_cover(
     track_id: int,
     size: Optional[int] = Query(None, description="Размер миниатюры в пикселях (например 160)"),
+    current_user: User = Depends(get_media_user),
     db: Session = Depends(get_db)
 ):
     """
@@ -94,28 +128,25 @@ async def get_track_cover(
     Если передан параметр size (например size=160), отдает оптимизированную миниатюру
     из кэша диска для достижения 120 FPS скроллинга без лагов.
     """
-    cache_dir = os.path.join(settings.DATA_DIR, "covers_cache")
+    cache_dir = os.path.join(get_data_dir(), "covers_cache")
+    norm_size = _normalize_thumb_size(size)
 
-    # 0. Мгновенный возврат кэшированной миниатюры прямо с диска без запросов к БД (<1мс)
-    if size and 32 <= size <= 1024:
-        thumb_path = os.path.join(cache_dir, f"{track_id}_thumb_{size}.jpg")
-        if os.path.exists(thumb_path):
-            try:
-                with open(thumb_path, "rb") as f:
-                    thumb_bytes = f.read()
-                return Response(
-                    content=thumb_bytes,
-                    media_type="image/jpeg",
-                    headers={"Cache-Control": "public, max-age=604800, immutable"}
-                )
-            except Exception:
-                pass
+    # 0. Мгновенный возврат кэшированной миниатюры с диска без запросов к БД
+    if norm_size:
+        thumb_path = os.path.join(cache_dir, f"{track_id}_thumb_{norm_size}.jpg")
+        thumb_bytes = await asyncio.to_thread(_read_bytes_sync, thumb_path)
+        if thumb_bytes:
+            return Response(
+                content=thumb_bytes,
+                media_type="image/jpeg",
+                headers={"Cache-Control": "private, max-age=604800, immutable"}
+            )
 
     track = db.query(Track).filter(Track.id == track_id).first()
     if not track:
         raise HTTPException(status_code=404, detail="Трек не найден")
 
-    # 1. Запрашиваем обложку через систему плагинов 
+    # 1. Запрашиваем обложку через систему плагинов
     data, mime = await plugin_manager.get_track_cover(track)
 
     # 2. Резервный поиск, если плагины отключены или не вернули результат
@@ -128,29 +159,25 @@ async def get_track_cover(
         return Response(
             content=DEFAULT_COVER_SVG,
             media_type="image/svg+xml",
-            headers={"Cache-Control": "public, max-age=86400"}
+            headers={"Cache-Control": "private, max-age=86400"}
         )
 
-    # 4. Если запрошена миниатюра — сжимаем и кэшируем на диске
-    if size and 32 <= size <= 1024:
-        thumb_data, thumb_mime = await asyncio.to_thread(generate_thumbnail, data, mime, size)
-        try:
-            os.makedirs(cache_dir, exist_ok=True)
-            thumb_path = os.path.join(cache_dir, f"{track_id}_thumb_{size}.jpg")
-            with open(thumb_path, "wb") as f:
-                f.write(thumb_data)
-        except Exception:
-            pass
+    # 4. Если запрошена миниатюра — сжимаем и атомарно кэшируем на диске
+    if norm_size:
+        thumb_data, thumb_mime = await asyncio.to_thread(generate_thumbnail, data, mime, norm_size)
+        if thumb_mime == "image/jpeg":
+            thumb_path = os.path.join(cache_dir, f"{track_id}_thumb_{norm_size}.jpg")
+            await asyncio.to_thread(_write_bytes_atomic_sync, thumb_path, thumb_data)
         return Response(
             content=thumb_data,
             media_type=thumb_mime,
-            headers={"Cache-Control": "public, max-age=604800, immutable"}
+            headers={"Cache-Control": "private, max-age=604800, immutable"}
         )
 
     return Response(
         content=data,
         media_type=mime,
-        headers={"Cache-Control": "public, max-age=604800, immutable"}
+        headers={"Cache-Control": "private, max-age=604800, immutable"}
     )
 
 
@@ -174,7 +201,7 @@ async def backfill_covers(
 async def refresh_track_cover(
     track_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin_user)
 ):
     """
     Сбрасывает кэш обложки для указанного трека и выполняет повторный поиск.

@@ -99,7 +99,7 @@ def test_watcher_handles_file_deletion(tmp_path, db_session):
 
 
 def test_stream_self_healing_on_missing_file(client, auth_headers, db_session):
-    """Проверяет Self-Healing: при попытке стриминга удаленного файла он удаляется из базы."""
+    """Проверяет, что при попытке стриминга отсутствующего на диске файла возвращается 404 без удаления записи из БД."""
     track = Track(
         title="Vanished Song",
         artist="Vanished Artist",
@@ -114,12 +114,12 @@ def test_stream_self_healing_on_missing_file(client, auth_headers, db_session):
     # Запрос стриминга
     resp = client.get(f"/api/stream/{t_id}", headers=auth_headers)
     assert resp.status_code == 404
-    assert "автоматически удалена" in resp.json()["detail"] or "отсутствует" in resp.json()["detail"]
+    assert "не найден" in resp.json()["detail"] or "отсутствует" in resp.json()["detail"]
 
-    # Проверяем, что трек автоматически удален из базы
+    # Запись трека в БД должна сохраняться (без разрушительного автоудаления)
     db_session.expire_all()
     found = db_session.query(Track).filter(Track.id == t_id).first()
-    assert found is None
+    assert found is not None
 
 
 def test_cleanup_missing_tracks_endpoint(client, auth_headers, db_session, tmp_path):

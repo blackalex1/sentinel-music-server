@@ -1,5 +1,6 @@
 import os
 import sys
+import logging
 
 # Принудительная кодировка UTF-8 для консоли (предотвращает краш cp1251 charmap на Unicode/японских символах в тегах треков)
 try:
@@ -16,7 +17,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.openapi.utils import get_openapi
 
-from core.config import settings
+from core.config import settings, get_music_dir, get_data_dir
+from core.updater import get_current_app_version
 from database.db import engine, Base, SessionLocal
 from database.bootstrap import bootstrap_admin_user
 from plugin_system.manager import plugin_manager
@@ -25,52 +27,108 @@ from database.search_index import init_search_index
 from database.vector_index import init_vector_index
 from api import api_router
 
-# Автоматическое создание схемы БД при старте
-try:
+logger = logging.getLogger("sentinel.server")
+
+
+def _ensure_database_schema_and_migrations() -> None:
+    """Создает недостающие таблицы, индексы и выполняет безопасные миграции для SQLite и PostgreSQL."""
     Base.metadata.create_all(bind=engine)
     init_search_index(engine)
     init_vector_index(engine)
-except Exception:
-    pass
+
+    from sqlalchemy import text, inspect
+    inspector = inspect(engine)
+    dialect = engine.dialect.name
+
+    with engine.connect() as conn:
+        if dialect == "postgresql":
+            conn.execute(text(
+                "ALTER TABLE tracks "
+                "ADD COLUMN IF NOT EXISTS loudness_lufs FLOAT, "
+                "ADD COLUMN IF NOT EXISTS gain_db FLOAT, "
+                "ADD COLUMN IF NOT EXISTS peak_db FLOAT, "
+                "ADD COLUMN IF NOT EXISTS is_discovery BOOLEAN DEFAULT FALSE;"
+            ))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_tracks_is_discovery ON tracks (is_discovery);"))
+            conn.execute(text("ALTER TABLE playlists ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_playlists_user_id ON playlists (user_id);"))
+            conn.execute(text("ALTER TABLE play_history ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_play_history_user_id ON play_history (user_id);"))
+            conn.execute(text("ALTER TABLE user_reactions DROP CONSTRAINT IF EXISTS user_reactions_track_id_key;"))
+            conn.execute(text("ALTER TABLE user_reactions ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_user_reactions_user_id ON user_reactions (user_id);"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_user_reactions_track_user ON user_reactions (track_id, user_id);"))
+            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_user_reaction_user_track ON user_reactions (user_id, track_id);"))
+            conn.commit()
+        elif dialect == "sqlite":
+            track_cols = {c["name"] for c in inspector.get_columns("tracks")}
+            for col_name, col_type in (
+                ("loudness_lufs", "FLOAT"),
+                ("gain_db", "FLOAT"),
+                ("peak_db", "FLOAT"),
+                ("is_discovery", "BOOLEAN DEFAULT 0"),
+            ):
+                if col_name not in track_cols:
+                    conn.execute(text(f"ALTER TABLE tracks ADD COLUMN {col_name} {col_type};"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_tracks_is_discovery ON tracks (is_discovery);"))
+
+            pl_cols = {c["name"] for c in inspector.get_columns("playlists")}
+            if "user_id" not in pl_cols:
+                conn.execute(text("ALTER TABLE playlists ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_playlists_user_id ON playlists (user_id);"))
+
+            ph_cols = {c["name"] for c in inspector.get_columns("play_history")}
+            if "user_id" not in ph_cols:
+                conn.execute(text("ALTER TABLE play_history ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_play_history_user_id ON play_history (user_id);"))
+
+            rx_cols = {c["name"] for c in inspector.get_columns("user_reactions")}
+            if "user_id" not in rx_cols:
+                conn.execute(text("""
+                    CREATE TABLE user_reactions_new (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                        track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                        is_liked BOOLEAN,
+                        is_disliked BOOLEAN,
+                        updated_at DATETIME,
+                        CONSTRAINT uq_user_reaction_user_track UNIQUE (user_id, track_id)
+                    );
+                """))
+                conn.execute(text("""
+                    INSERT INTO user_reactions_new (id, user_id, track_id, is_liked, is_disliked, updated_at)
+                    SELECT id, NULL, track_id, is_liked, is_disliked, updated_at FROM user_reactions;
+                """))
+                conn.execute(text("DROP TABLE user_reactions;"))
+                conn.execute(text("ALTER TABLE user_reactions_new RENAME TO user_reactions;"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_user_reactions_user_id ON user_reactions (user_id);"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_user_reactions_track_user ON user_reactions (track_id, user_id);"))
+            conn.commit()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Управление жизненным циклом сервера, плагинов, фонового Watchdog и учетных данных."""
-    # Автоматическая миграция колонок нормализации громкости EBU R128
     try:
-        from sqlalchemy import text
-        with engine.connect() as conn:
-            conn.execute(text("ALTER TABLE tracks ADD COLUMN IF NOT EXISTS loudness_lufs FLOAT, ADD COLUMN IF NOT EXISTS gain_db FLOAT, ADD COLUMN IF NOT EXISTS peak_db FLOAT, ADD COLUMN IF NOT EXISTS is_discovery BOOLEAN DEFAULT FALSE;"))
-            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_tracks_is_discovery ON tracks (is_discovery);"))
-            conn.execute(text("""
-                CREATE TABLE IF NOT EXISTS user_devices (
-                    id SERIAL PRIMARY KEY,
-                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    device_id VARCHAR NOT NULL,
-                    name VARCHAR DEFAULT 'Компьютер',
-                    device_type VARCHAR DEFAULT 'player',
-                    last_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );
-            """))
-            conn.commit()
+        _ensure_database_schema_and_migrations()
     except Exception as e:
-        pass
+        logger.warning(f"[Server Startup] Ошибка инициализации/миграции БД: {e}")
 
     # Автоматическая генерация учетных данных администратора при первом старте (Zero Hardcode)
     if settings.AUTO_GENERATE_ADMIN:
-        credentials_file = os.path.join(settings.DATA_DIR, settings.CREDENTIALS_FILE)
+        credentials_file = os.path.join(get_data_dir(), settings.CREDENTIALS_FILE)
         with SessionLocal() as db:
             bootstrap_admin_user(db, credentials_path=credentials_file)
 
     if not plugin_manager.list_plugins(include_disabled=True):
         plugin_manager.load_plugins()
-    print(f"[Server] Активно расширений и плагинов: {len(plugin_manager.list_plugins(include_disabled=True))}")
+    print(f"[Server] Активно расширений и плагинов: {len(plugin_manager.list_plugins())}")
     await plugin_manager.startup({"engine": engine})
 
-    if settings.WATCHDOG_ENABLED and os.path.exists(settings.MUSIC_DIR):
+    music_dir = get_music_dir()
+    if settings.WATCHDOG_ENABLED and os.path.exists(music_dir):
         music_watcher.start(
-            music_dir=settings.MUSIC_DIR,
+            music_dir=music_dir,
             debounce_seconds=settings.WATCHDOG_DEBOUNCE_SECONDS
         )
 
@@ -78,7 +136,7 @@ async def lifespan(app: FastAPI):
     try:
         from streaming.scanner import cleanup_missing_tracks
         with SessionLocal() as db:
-            cleaned = cleanup_missing_tracks(settings.MUSIC_DIR, db)
+            cleaned = cleanup_missing_tracks(music_dir, db)
             if cleaned > 0:
                 print(f"[Server Startup] Очищено фантомных треков: {cleaned}")
     except Exception as e:
@@ -92,7 +150,7 @@ async def lifespan(app: FastAPI):
             from streaming.scanner import scan_directory
             def do_scan():
                 with SessionLocal() as db:
-                    return scan_directory(settings.MUSIC_DIR, db)
+                    return scan_directory(get_music_dir(), db)
             added = await asyncio.to_thread(do_scan)
             if added > 0:
                 print(f"[Server Startup] Автосканирование завершено: добавлено {added} новых треков")
@@ -124,7 +182,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Self-Hosted Music Service API",
-    version="0.0.4",
+    version=get_current_app_version(),
     lifespan=lifespan
 )
 
@@ -134,7 +192,7 @@ cors_origins = settings.get_cors_origins()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
-    allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|([a-z0-9-]+\.)?localhost)(:\d+)?|tauri://localhost)$",
+    allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|100\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|([a-z0-9-]+\.)?localhost)(:\d+)?|tauri://localhost)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -149,7 +207,7 @@ async def add_security_headers(request, call_next):
     response.headers["X-Frame-Options"] = "SAMEORIGIN"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; "
+        "default-src 'self' 'unsafe-inline' data: blob:; "
         "img-src 'self' data: blob: https: http:; "
         "media-src 'self' data: blob:; "
         "connect-src 'self' ws: wss: http: https:; "
@@ -230,8 +288,9 @@ if os.path.exists(frontend_dir):
 
 if __name__ == "__main__":
     import uvicorn
-    ssl_cert = os.path.join(settings.DATA_DIR, "cert.pem")
-    ssl_key = os.path.join(settings.DATA_DIR, "key.pem")
+    ssl_data_dir = get_data_dir()
+    ssl_cert = os.path.join(ssl_data_dir, "cert.pem")
+    ssl_key = os.path.join(ssl_data_dir, "key.pem")
     ssl_opts = {}
     if os.path.exists(ssl_cert) and os.path.exists(ssl_key):
         try:
@@ -245,7 +304,7 @@ if __name__ == "__main__":
             print(f"[Server ERROR] Ошибка доступа к файлу SSL ({e.filename}): {e}")
             print("[Server ERROR] Контейнер запущен от непривилегированного пользователя appuser (UID 1000).")
             print(f"[Server ERROR] Файлы тома на хосте принадлежат root. Выполните на хосте:")
-            print(f"               sudo chown -R 1000:1000 {settings.DATA_DIR}")
+            print(f"               sudo chown -R 1000:1000 {ssl_data_dir}")
             raise
 
     is_reload = os.getenv("UVICORN_RELOAD", "false").lower() == "true"

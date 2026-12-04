@@ -23,7 +23,7 @@ class BufferHistory:
         self,
         buffer_dir: str,
         history_filename: str = HISTORY_FILENAME,
-        legacy_filename: str = LEGACY_FILENAME if False else LEGACY_HISTORY_FILENAME,
+        legacy_filename: str = LEGACY_HISTORY_FILENAME,
         lock: Optional[threading.RLock] = None
     ):
         self.buffer_dir = buffer_dir
@@ -102,9 +102,9 @@ class BufferHistory:
         """
         Обновляет статус трека в истории потока (stream_history.json) при ручном удалении пользователем.
         """
-        records = self.load_history()
-        updated = False
         with self._lock:
+            records = self.load_history()
+            updated = False
             for r in records:
                 if r.get("track_id") == track_id and r.get("status") not in (
                     "disliked_deleted", "expired_deleted", "manually_deleted"
@@ -119,9 +119,9 @@ class BufferHistory:
         """
         Обновляет путь к файлу трека в stream_history.json при его перемещении или апгрейде качества.
         """
-        records = self.load_history()
-        updated = False
         with self._lock:
+            records = self.load_history()
+            updated = False
             for r in records:
                 if r.get("track_id") == track_id:
                     r["file_path"] = new_path

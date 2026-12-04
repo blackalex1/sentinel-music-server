@@ -3,8 +3,8 @@
  */
 
 import { state, updateState } from './core/state.js';
-import { getApiBase, getAuthToken } from './config.js';
-import { sendReaction, fetchShuffleTracks } from './api.js';
+import { getApiBase, getAuthToken, buildCoverUrl, buildStreamUrl, buildPreviewUrl, isMediaTokenStale } from './config.js';
+import { sendReaction, fetchShuffleTracks, ensureMediaToken } from './api.js';
 import { icon } from './core/icons.js';
 import { audioFx } from './audioFx.js';
 
@@ -267,7 +267,7 @@ export function initPlayer() {
       try {
         const token = getAuthToken();
         const base = getApiBase();
-        const checkUrl = `${base}/api/stream/${current.id}${token ? `?token=${token}` : ''}`;
+        const checkUrl = `${base}/api/stream/${current.id}`;
 
         const resp = await fetch(checkUrl, {
           method: 'HEAD',
@@ -766,7 +766,9 @@ export function playTrack(track, queueList = null, isStream = false, autoPlay = 
     }
   }
 
-  const token = getAuthToken();
+  if (isMediaTokenStale()) {
+    ensureMediaToken(true);
+  }
   const cid = track.candidate_id || track.candidateId;
   const isPreview = Boolean(
     track.is_preview ||
@@ -779,15 +781,13 @@ export function playTrack(track, queueList = null, isStream = false, autoPlay = 
     (typeof track.id === 'string' && track.id.startsWith('candidate_')) ||
     (track.file_path && track.file_path.startsWith('http'))
   );
-  const base = getApiBase();
   let streamUrl;
   if (cid) {
-    const encCid = encodeURIComponent(cid);
-    streamUrl = `${base}/api/tracks/candidates/preview?candidate_id=${encCid}${token ? `&token=${encodeURIComponent(token)}` : ''}`;
+    streamUrl = buildPreviewUrl(cid);
   } else if (isPreview && (track.preview_url || track.stream_url || (track.file_path && track.file_path.startsWith('http')))) {
     streamUrl = track.preview_url || track.stream_url || track.file_path;
   } else {
-    streamUrl = `${base}/api/stream/${track.id}${token ? `?token=${token}` : ''}`;
+    streamUrl = buildStreamUrl(track.id);
   }
 
   audio.src = streamUrl;
@@ -1268,12 +1268,9 @@ export function updateTrackInfoUI(track) {
   if (title) title.textContent = track.title || 'Без названия';
   if (artist) artist.textContent = track.artist || 'Неизвестный исполнитель';
   if (cover) {
-    const coverUrl = track.cover_url || track.coverUrl;
+    const coverUrl = buildCoverUrl(track);
     if (coverUrl) {
       cover.src = coverUrl;
-      cover.style.display = 'block';
-    } else if (typeof track.id === 'number' && track.id > 0) {
-      cover.src = `${getApiBase()}/api/covers/${track.id}`;
       cover.style.display = 'block';
     } else {
       cover.removeAttribute('src');
@@ -1293,11 +1290,9 @@ export function updateTrackInfoUI(track) {
 function setupMediaSession(track) {
   if ('mediaSession' in navigator) {
     const artwork = [];
-    const coverUrl = track.cover_url || track.coverUrl;
+    const coverUrl = buildCoverUrl(track);
     if (coverUrl) {
       artwork.push({ src: coverUrl, sizes: '512x512', type: 'image/jpeg' });
-    } else if (typeof track.id === 'number' && track.id > 0) {
-      artwork.push({ src: `${getApiBase()}/api/covers/${track.id}`, sizes: '512x512', type: 'image/jpeg' });
     }
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title || 'Без названия',

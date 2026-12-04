@@ -69,7 +69,9 @@ def test_measure_track_loudness_true_peak_clamping():
             assert res["gain_db"] == -0.5  # Clamped to prevent peak above -1.0 dBFS!
 
 
-def test_streaming_endpoint_loudness_headers(client, auth_headers, db_session, tmp_path):
+def test_streaming_endpoint_loudness_headers(client, auth_headers, db_session, tmp_path, monkeypatch):
+    from core.config import settings
+    monkeypatch.setattr(settings, "MUSIC_DIR", str(tmp_path))
     # Создаем тестовый аудиофайл
     audio_file = tmp_path / "normalized_track.mp3"
     audio_file.write_bytes(b"dummy mp3 data for streaming headers test")

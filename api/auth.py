@@ -24,7 +24,9 @@ from core.security import (
     dummy_verify_password,
     generate_session_token,
     create_encrypted_token,
-    decrypt_encrypted_token
+    decrypt_encrypted_token,
+    create_media_token,
+    MEDIA_TOKEN_TTL_SECONDS,
 )
 from api.deps import (
     get_current_user,
@@ -39,14 +41,30 @@ _LOGIN_ATTEMPTS: dict[str, list[float]] = defaultdict(list)
 _LOGIN_LOCK = Lock()
 _MAX_FAILED_ATTEMPTS = 5
 _LOCKOUT_SECONDS = 60
+_MAX_TRACKED_IPS = 4096
+_REGISTER_LOCK = Lock()
+
+
+def _prune_stale_login_attempts(now: float) -> None:
+    if len(_LOGIN_ATTEMPTS) <= _MAX_TRACKED_IPS:
+        return
+    stale = [ip for ip, ts_list in _LOGIN_ATTEMPTS.items() if not ts_list or (now - ts_list[-1] >= _LOCKOUT_SECONDS)]
+    for ip in stale:
+        _LOGIN_ATTEMPTS.pop(ip, None)
+    while len(_LOGIN_ATTEMPTS) > _MAX_TRACKED_IPS:
+        _LOGIN_ATTEMPTS.pop(next(iter(_LOGIN_ATTEMPTS)))
 
 
 def check_login_rate_limit(client_ip: str):
     """Проверяет превышение лимита неудачных попыток входа с данного IP."""
     now = time.time()
     with _LOGIN_LOCK:
-        attempts = [t for t in _LOGIN_ATTEMPTS[client_ip] if now - t < _LOCKOUT_SECONDS]
-        _LOGIN_ATTEMPTS[client_ip] = attempts
+        _prune_stale_login_attempts(now)
+        attempts = [t for t in _LOGIN_ATTEMPTS.get(client_ip, []) if now - t < _LOCKOUT_SECONDS]
+        if attempts:
+            _LOGIN_ATTEMPTS[client_ip] = attempts
+        else:
+            _LOGIN_ATTEMPTS.pop(client_ip, None)
         if len(attempts) >= _MAX_FAILED_ATTEMPTS:
             retry_after = int(_LOCKOUT_SECONDS - (now - attempts[0]))
             raise HTTPException(
@@ -60,6 +78,7 @@ def record_failed_login(client_ip: str):
     """Фиксирует неудачную попытку входа."""
     now = time.time()
     with _LOGIN_LOCK:
+        _prune_stale_login_attempts(now)
         _LOGIN_ATTEMPTS[client_ip].append(now)
 
 
@@ -118,7 +137,7 @@ def get_effective_lan_ip(request: Request | None = None) -> str:
     if configured_ip and configured_ip.strip():
         return configured_ip.strip()
 
-    # 2. Определение из входящего HTTP-запроса пользователя
+    # 2. Определение из входящего HTTP-запроса пользователя (с валидацией формата хоста)
     if request:
         req_host = None
         x_forwarded = request.headers.get("x-forwarded-host")
@@ -131,7 +150,7 @@ def get_effective_lan_ip(request: Request | None = None) -> str:
         if not req_host and request.url.hostname:
             req_host = request.url.hostname
 
-        if req_host and not is_docker_or_loopback_ip(req_host):
+        if req_host and re.match(r"^[a-zA-Z0-9.\-\[\]]{1,253}$", req_host) and not is_docker_or_loopback_ip(req_host):
             return req_host
 
     # 3. Сокетный IP машины
@@ -203,39 +222,46 @@ def register_user(
     1. Если в системе еще нет пользователей (первый запуск) — разрешено создание первого администратора.
     2. Если пользователи уже есть — регистрацию может производить ТОЛЬКО действующий администратор.
     """
-    user_count = db.query(User).count()
-    if user_count > 0:
-        if not current_user or not current_user.is_admin:
-            raise HTTPException(
-                status_code=403,
-                detail="Публичная регистрация отключена. Создавать новых пользователей может только администратор в настройках аккаунта."
-            )
-
     username = validate_username(payload.username)
     if len(payload.password) < 4:
         raise HTTPException(status_code=400, detail="Пароль должен содержать от 4 символов")
 
-    existing = db.query(User).filter(User.username == username).first()
-    if existing:
-        raise HTTPException(status_code=400, detail="Пользователь с таким логином уже существует")
+    with _REGISTER_LOCK:
+        user_count = db.query(User).count()
+        if user_count > 0:
+            if not current_user or not current_user.is_admin:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Публичная регистрация отключена. Создавать новых пользователей может только администратор в настройках аккаунта."
+                )
 
-    salt, p_hash = hash_password(payload.password)
-    user = User(
-        username=username,
-        password_hash=p_hash,
-        salt=salt,
-        is_admin=(user_count == 0)
-    )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
+        existing = db.query(User).filter(User.username == username).first()
+        if existing:
+            raise HTTPException(status_code=400, detail="Пользователь с таким логином уже существует")
+
+        salt, p_hash = hash_password(payload.password)
+        user = User(
+            username=username,
+            password_hash=p_hash,
+            salt=salt,
+            is_admin=(user_count == 0)
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
 
     token_str = generate_session_token()
     session = SessionToken(token=token_str, user_id=user.id, device_name="Initial Registration")
     db.add(session)
     db.commit()
 
-    return {"status": "ok", "token": token_str, "username": user.username, "is_admin": user.is_admin}
+    return {
+        "status": "ok",
+        "token": token_str,
+        "media_token": create_media_token(user.id),
+        "username": user.username,
+        "is_admin": user.is_admin,
+    }
 
 
 @router.get("/users")
@@ -366,7 +392,13 @@ def login_user(
     db.add(session)
     db.commit()
 
-    return {"status": "ok", "token": token_str, "username": user.username, "is_admin": user.is_admin}
+    return {
+        "status": "ok",
+        "token": token_str,
+        "media_token": create_media_token(user.id),
+        "username": user.username,
+        "is_admin": user.is_admin,
+    }
 
 
 
@@ -379,13 +411,28 @@ class UpdateProfileRequest(BaseModel):
 @router.get("/me")
 def get_current_user_profile(current_user: User = Depends(get_current_user)):
     """Проверка активности и профиля текущей сессии."""
-    return {"id": current_user.id, "username": current_user.username, "is_admin": current_user.is_admin}
+    return {
+        "id": current_user.id,
+        "username": current_user.username,
+        "is_admin": current_user.is_admin,
+        "media_token": create_media_token(current_user.id),
+    }
+
+
+@router.post("/media-ticket")
+def issue_media_ticket(current_user: User = Depends(get_current_user)):
+    """Выдает короткоживущий подписанный токен с ограниченными правами для тегов <audio> и <img>."""
+    return {
+        "media_token": create_media_token(current_user.id),
+        "expires_in": MEDIA_TOKEN_TTL_SECONDS,
+    }
 
 
 @router.patch("/profile")
 @router.post("/profile")
-def update_user_profile(
+async def update_user_profile(
     payload: UpdateProfileRequest,
+    authorization: str | None = Header(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -398,6 +445,7 @@ def update_user_profile(
         raise HTTPException(status_code=400, detail="Неверный текущий пароль")
 
     updated = False
+    password_changed = False
 
     # 2. Обновление имени пользователя
     if payload.new_username is not None:
@@ -411,18 +459,32 @@ def update_user_profile(
             current_user.username = new_uname
             updated = True
 
-    # 3. Обновление пароля
+    # 3. Обновление пароля (без .strip(), согласованно с login/register)
     if payload.new_password is not None and payload.new_password.strip():
-        new_pwd = payload.new_password.strip()
+        new_pwd = payload.new_password
         if len(new_pwd) < 4:
             raise HTTPException(status_code=400, detail="Новый пароль должен содержать минимум 4 символа")
         salt, p_hash = hash_password(new_pwd)
         current_user.salt = salt
         current_user.password_hash = p_hash
         updated = True
+        password_changed = True
 
     if not updated:
         raise HTTPException(status_code=400, detail="Не указаны данные для изменения")
+
+    # При смене пароля отзываем прочие старые сессии пользователя (кроме текущей)
+    if password_changed:
+        current_raw = None
+        if authorization and authorization.startswith("Bearer "):
+            current_raw = authorization.split("Bearer ", 1)[1].strip()
+        if current_raw and current_raw.startswith("enc:v1:"):
+            current_raw = decrypt_encrypted_token(current_raw) or current_raw
+
+        q = db.query(SessionToken).filter(SessionToken.user_id == current_user.id)
+        if current_raw:
+            q = q.filter(SessionToken.token != current_raw)
+        q.delete(synchronize_session=False)
 
     db.commit()
     db.refresh(current_user)
@@ -441,7 +503,6 @@ def update_user_profile(
 @router.post("/logout")
 def logout_user(
     authorization: str | None = Header(None),
-    token: str | None = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -449,8 +510,6 @@ def logout_user(
     raw_token = None
     if authorization and authorization.startswith("Bearer "):
         raw_token = authorization.split("Bearer ", 1)[1].strip()
-    elif token:
-        raw_token = token.strip()
 
     if raw_token:
         lookup_token = raw_token
@@ -467,10 +526,13 @@ def logout_user(
 
 
 @router.get("/qr/hosts")
-def get_qr_available_hosts(request: Request):
+def get_qr_available_hosts(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+):
     """
     Возвращает локальный адрес сервера (LAN) для подключения мобильного устройства.
-    Все остальные тестовые IP (эмулятор 10.0.2.2, localhost) исключены.
+    Требует авторизации. Все остальные тестовые IP (эмулятор 10.0.2.2, localhost) исключены.
     """
     lan_ip = get_effective_lan_ip(request)
     port = request.url.port or getattr(settings, "PORT", 8000)
@@ -517,7 +579,13 @@ def get_qr_code(
         db.commit()
     else:
         s = db.query(SessionToken).filter(SessionToken.user_id == current_user.id).first()
-        token_str = s.token if s else generate_session_token()
+        if s:
+            token_str = s.token
+        else:
+            token_str = generate_session_token()
+            session = SessionToken(token=token_str, user_id=current_user.id, device_name=device_name)
+            db.add(session)
+            db.commit()
 
     # Защита сопряжения через современный аутентифицированный шифр AES-256-GCM
     enc_token = create_encrypted_token(
@@ -555,46 +623,55 @@ def get_qr_code(
 @router.get("/qr/image")
 def get_qr_image(
     data: str | None = Query(None, description="Строка данных для кодирования в QR-код"),
-    token: str | None = Query(None, description="Токен сессии для кодирования сопряжения"),
     host: str | None = Query(None, description="Пользовательский адрес сервера"),
     authorization: str | None = Header(None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    Генерирует бинарное PNG-изображение QR-кода.
+    Генерирует бинарное PNG-изображение QR-кода для авторизованного пользователя.
     """
     if data:
         if len(data) > 2048:
             raise HTTPException(status_code=400, detail="Превышен максимальный размер данных для QR-кода (максимум 2048 символов)")
         payload_str = data
     else:
-        raw_token = token
-        if not raw_token and authorization and authorization.startswith("Bearer "):
+        raw_token = None
+        if authorization and authorization.startswith("Bearer "):
             raw_token = authorization.split("Bearer ", 1)[1].strip()
 
-        if not raw_token:
-            raise HTTPException(status_code=400, detail="Укажите параметр 'data' или 'token'")
-
-        lookup_token = raw_token
+        lookup_token = raw_token or ""
         if lookup_token.startswith("enc:v1:"):
             decrypted = decrypt_encrypted_token(lookup_token)
             if decrypted:
                 lookup_token = decrypted
 
-        session = db.query(SessionToken).filter(SessionToken.token == lookup_token).first()
-        if not session or not session.user:
+        session = (
+            db.query(SessionToken)
+            .filter(SessionToken.token == lookup_token, SessionToken.user_id == current_user.id)
+            .first()
+            if lookup_token else None
+        ) or db.query(SessionToken).filter(SessionToken.user_id == current_user.id).first()
+
+        if not session:
             raise HTTPException(status_code=401, detail="Недействительный токен сессии")
 
-        server_url = host.rstrip("/") if host else f"http://{get_local_ip()}:8000"
+        if host:
+            parsed_h = urllib.parse.urlparse(host.strip())
+            if parsed_h.scheme not in ("http", "https") or not parsed_h.netloc:
+                raise HTTPException(status_code=400, detail="Некорректный формат host для QR-кода")
+            server_url = host.strip().rstrip("/")
+        else:
+            server_url = f"http://{get_local_ip()}:8000"
         enc_token = create_encrypted_token(
             session_token=session.token,
-            username=session.user.username,
-            user_id=session.user.id
+            username=current_user.username,
+            user_id=current_user.id
         )
         payload_dict = {
             "url": server_url,
             "token": enc_token,
-            "username": session.user.username
+            "username": current_user.username
         }
         payload_str = json.dumps(payload_dict, separators=(",", ":"))
 

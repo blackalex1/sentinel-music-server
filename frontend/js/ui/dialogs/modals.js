@@ -4,7 +4,7 @@
 
 import { state, updateState } from '../../core/state.js';
 import { apiFetch, apiLogin, apiRegister, createPlaylist, addTrackToPlaylist, deleteTrack, uploadTrackFiles, fetchQrCode, fetchQrHosts } from '../../api.js';
-import { setAuthToken, getServerHost, setServerHost, getApiBase, API_BASE } from '../../config.js';
+import { setAuthToken, setMediaToken, getServerHost, setServerHost, getApiBase, API_BASE, buildCoverUrl } from '../../config.js';
 import { showToast, escapeHtml } from '../toast.js';
 import { handleTrackDeleted } from '../../player.js';
 import { icon } from '../../core/icons.js';
@@ -77,9 +77,15 @@ function addFilesToUploadQueue(files) {
   if (!files || files.length === 0) return;
   let addedCount = 0;
   let rejectedCount = 0;
+  const acceptsTxt = Boolean(
+    document.getElementById('uploadFileInput')?.accept?.toLowerCase().includes('.txt')
+  );
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
+    if (acceptsTxt && file?.name?.toLowerCase().endsWith('.txt')) {
+      continue;
+    }
     if (!isAudioFile(file)) {
       rejectedCount++;
       continue;
@@ -150,6 +156,7 @@ export function setupModals() {
 
         if (res.ok && data.token) {
           setAuthToken(data.token);
+          if (data.media_token) setMediaToken(data.media_token);
           updateState('isAuthenticated', true);
           updateState('currentUser', { username: data.username });
           initRemoteConnect();
@@ -413,7 +420,11 @@ export function setupModals() {
     fileInput.addEventListener('change', (e) => {
       if (e.target.files && e.target.files.length > 0) {
         addFilesToUploadQueue(e.target.files);
-        fileInput.value = '';
+        // Откладываем сброс value после завершения текущей диспетчеризации,
+        // чтобы слушатели плагинов (например, batch_import для .txt) успели прочитать FileList.
+        setTimeout(() => {
+          fileInput.value = '';
+        }, 0);
       }
     });
 
@@ -660,7 +671,7 @@ export function openDeleteTrackModal(track, onDeleted = null) {
 
   if (!modal) return;
 
-  if (coverEl) coverEl.src = `${getApiBase()}/api/covers/${track.id}`;
+  if (coverEl) coverEl.src = buildCoverUrl(track);
   if (titleEl) titleEl.textContent = track.title || 'Без названия';
   if (artistEl) artistEl.textContent = track.artist || 'Неизвестный исполнитель';
   if (checkbox) checkbox.checked = true;

@@ -8,7 +8,7 @@
  * - Синхронизацию статуса (Слушать / Пауза) на карточках кандидатов
  */
 
-import { API_BASE, getServerHost, getAuthToken } from './config.js';
+import { buildPreviewUrl } from './config.js';
 import { icon } from './core/icons.js';
 import { state } from './core/state.js';
 import { playTrack, togglePlay, pauseTrack, resumeTrack } from './player.js';
@@ -37,9 +37,7 @@ export function getCandidateStreamUrl(candidate) {
   if (!candidate) return '';
   const candId = candidate.candidate_id || candidate.id;
   if (!candId) return '';
-  const token = getAuthToken();
-  const base = (typeof getServerHost === 'function' ? getServerHost() : null) || API_BASE;
-  return `${base}/api/tracks/candidates/preview?candidate_id=${encodeURIComponent(candId)}${token ? `&token=${encodeURIComponent(token)}` : ''}`;
+  return buildPreviewUrl(candId);
 }
 
 /**

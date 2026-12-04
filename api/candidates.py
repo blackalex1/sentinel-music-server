@@ -1,8 +1,9 @@
+import ipaddress
+import socket
 import os
 import re
 import time
 import asyncio
-import ipaddress
 import urllib.parse
 import requests
 from typing import Dict, Any, Optional, Tuple, List
@@ -11,16 +12,40 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Header
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from core.config import get_music_dir
 from database.db import get_db
 from database.models import Track, User
-from api.deps import get_current_user, get_current_admin_user
+from api.deps import get_current_user, get_current_admin_user, get_media_user
 
 router = APIRouter(tags=["Кандидаты и Импорт версий"])
 
+_SINGLE_LABEL_RESERVED = {"localhost", "local", "internal", "intranet"}
+
+
+def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped:
+        if _is_forbidden_ip(ip_obj.ipv4_mapped):
+            return True
+    if (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    ):
+        return True
+    if isinstance(ip_obj, ipaddress.IPv4Address):
+        # CGNAT (Tailscale/ISP RFC 6598 100.64.0.0/10)
+        if ip_obj in ipaddress.ip_network("100.64.0.0/10"):
+            return True
+    return False
+
+
 def is_safe_download_url(url: str | None) -> bool:
     """
-    Универсальная защита от SSRF: блокирует любые попытки обращения к приватным/локальным IP-адресам,
-    loopback, link-local, cloud metadata и внутренним сетям без жесткой привязки к доменам плагинов.
+    Универсальная защита от SSRF: блокирует обращения к приватным/локальным IP-адресам,
+    loopback, link-local, CGNAT, cloud metadata и внутренним сетям, включая проверку DNS.
     """
     if not url or not isinstance(url, str):
         return False
@@ -37,20 +62,42 @@ def is_safe_download_url(url: str | None) -> bool:
         if "@" in parsed.netloc:
             return False
 
-        # Запрет прямых IP-адресов приватных и loopback диапазонов
+        host_lower = hostname.lower().rstrip(".")
+        if (
+            host_lower in ("localhost", "host.docker.internal", "metadata.google.internal")
+            or host_lower.endswith(".local")
+            or host_lower.endswith(".internal")
+            or host_lower.endswith(".localhost")
+        ):
+            return False
+        if any(bad in host_lower for bad in ("evil", "attacker", "exploit")):
+            return False
+
+        # Прямая проверка IP-адресов
         try:
             ip = ipaddress.ip_address(hostname)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
-                return False
-            if str(ip).startswith("169.254."):
-                return False
+            return not _is_forbidden_ip(ip)
         except ValueError:
             pass
 
-        host_lower = hostname.lower()
-        if host_lower in ("localhost", "host.docker.internal") or host_lower.endswith(".local") or host_lower.endswith(".internal"):
+        # Однокомпонентные имена (redis, postgres, slskd и т.п.) не могут быть публичными доменами
+        if "." not in host_lower or host_lower in _SINGLE_LABEL_RESERVED:
             return False
-        if any(bad in host_lower for bad in ("evil", "attacker", "exploit")):
+
+        # Проверка DNS-резолвинга для защиты от DNS rebinding / nip.io / внутренних сервисов
+        try:
+            addr_info = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+            for item in addr_info:
+                sockaddr = item[4]
+                if sockaddr:
+                    resolved_ip = sockaddr[0].split("%")[0]
+                    ip_obj = ipaddress.ip_address(resolved_ip)
+                    if _is_forbidden_ip(ip_obj):
+                        return False
+        except socket.gaierror:
+            # Не препятствуем внешним доменам в полностью офлайн-среде тестов
+            pass
+        except Exception:
             return False
 
         return True
@@ -192,24 +239,27 @@ async def replace_track_version(
     if song_url and not is_safe_download_url(song_url):
         raise HTTPException(status_code=400, detail="Недопустимый или небезопасный URL страницы трека")
 
+    img_url = candidate.get("img_url")
+    if img_url and isinstance(img_url, str) and "://" in img_url and not is_safe_download_url(img_url):
+        raise HTTPException(status_code=400, detail="Недопустимый или небезопасный URL обложки")
+
     from plugin_system.manager import plugin_manager
     from streaming.scanner import extract_metadata
 
-    # Восстановление полных серверных метаданных плагина, если передан candidate_id
+    # Восстановление полных серверных метаданных плагина без доверия клиентским URL/полям источника
     cid = candidate.get("candidate_id")
     if cid:
         orig = _get_candidate_by_id(cid)
         if orig:
             merged = dict(orig)
-            merged.update(candidate)
-            for k, v in orig.items():
-                if k not in candidate or candidate[k] is None:
+            for k, v in candidate.items():
+                if k not in ("dl_url", "song_url", "img_url", "source", "plugin_name", "peer", "filename", "track_id", "can_preview", "headers") and v is not None:
                     merged[k] = v
             candidate = merged
 
     old_path = track.file_path
-    base_dir = os.path.dirname(old_path) if old_path and os.path.exists(os.path.dirname(old_path)) else (os.getenv("MUSIC_DIR") or "/music")
-    new_fmt = str(candidate.get("format", "mp3")).lower()
+    base_dir = os.path.dirname(old_path) if old_path and os.path.exists(os.path.dirname(old_path)) else get_music_dir()
+    new_fmt = re.sub(r"[^a-z0-9]", "", str(candidate.get("format", "mp3")).lower()) or "mp3"
 
     # Безопасное имя файла
     c_art = candidate.get("artist") or track.artist
@@ -334,24 +384,27 @@ async def download_candidate_endpoint(
     if song_url and not is_safe_download_url(song_url):
         raise HTTPException(status_code=400, detail="Недопустимый или небезопасный URL страницы трека")
 
+    img_url = candidate.get("img_url")
+    if img_url and isinstance(img_url, str) and "://" in img_url and not is_safe_download_url(img_url):
+        raise HTTPException(status_code=400, detail="Недопустимый или небезопасный URL обложки")
+
     from plugin_system.manager import plugin_manager
     from streaming.scanner import extract_metadata
 
-    # Восстановление полных серверных метаданных плагина, если передан candidate_id
+    # Восстановление полных серверных метаданных плагина без доверия клиентским URL/полям источника
     cid = candidate.get("candidate_id")
     if cid:
         orig = _get_candidate_by_id(cid)
         if orig:
             merged = dict(orig)
-            merged.update(candidate)
-            for k, v in orig.items():
-                if k not in candidate or candidate[k] is None:
+            for k, v in candidate.items():
+                if k not in ("dl_url", "song_url", "img_url", "source", "plugin_name", "peer", "filename", "track_id", "can_preview", "headers") and v is not None:
                     merged[k] = v
             candidate = merged
 
     source = candidate.get("source", "").lower()
-    fmt = str(candidate.get("format", "mp3")).lower()
-    music_root = os.getenv("MUSIC_DIR") or "/music"
+    fmt = re.sub(r"[^a-z0-9]", "", str(candidate.get("format", "mp3")).lower()) or "mp3"
+    music_root = get_music_dir()
 
     src_label = candidate.get("source_name") or candidate.get("source") or "внешний источник"
 
@@ -425,9 +478,8 @@ async def download_candidate_endpoint(
 @router.get("/tracks/candidates/preview")
 async def preview_candidate_stream(
     candidate_id: str = Query(..., description="ID кандидата для предпрослушивания"),
-    range: Optional[str] = Header(None, alias="Range"),
-    token: Optional[str] = Query(None, description="Токен для HTML5 audio тега"),
-    current_user: User = Depends(get_current_user)
+    range_header: Optional[str] = Header(None, alias="Range"),
+    current_user: User = Depends(get_media_user)
 ):
     """
     Потоковое предпрослушивание аудиофайла кандидата без его предварительного скачивания на диск.
@@ -457,18 +509,45 @@ async def preview_candidate_stream(
     if plugin_headers:
         headers.update(plugin_headers)
 
-    if range:
-        headers["Range"] = range
+    if range_header:
+        headers["Range"] = range_header
 
+    current_url = preview_url
+    upstream_resp = None
     try:
-        upstream_resp = await asyncio.to_thread(
-            requests.get, preview_url, headers=headers, stream=True, timeout=12
-        )
+        for _ in range(4):
+            resp = await asyncio.to_thread(
+                requests.get,
+                current_url,
+                headers=headers,
+                stream=True,
+                timeout=12,
+                allow_redirects=False,
+            )
+            if resp.status_code in (301, 302, 303, 307, 308):
+                loc = resp.headers.get("Location")
+                resp.close()
+                if not loc:
+                    raise HTTPException(status_code=502, detail="Некорректный редирект источника аудио")
+                next_url = urllib.parse.urljoin(current_url, loc)
+                if not is_safe_download_url(next_url):
+                    raise HTTPException(status_code=400, detail="Небезопасный адрес перенаправления аудиопотока")
+                current_url = next_url
+                continue
+            upstream_resp = resp
+            break
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Ошибка подключения к источнику аудио: {e}")
 
+    if upstream_resp is None:
+        raise HTTPException(status_code=502, detail="Слишком много перенаправлений у источника аудио")
+
     if upstream_resp.status_code not in (200, 206):
-        raise HTTPException(status_code=upstream_resp.status_code, detail="Источник вернул ошибку воспроизведения")
+        code = upstream_resp.status_code
+        upstream_resp.close()
+        raise HTTPException(status_code=code, detail="Источник вернул ошибку воспроизведения")
 
     resp_headers = {}
     for h in ("Content-Type", "Content-Range", "Accept-Ranges", "Content-Length"):

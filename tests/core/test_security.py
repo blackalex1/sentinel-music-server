@@ -214,10 +214,11 @@ def test_revoked_token_rejected_across_all_surfaces(client, auth_user_and_token,
     assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 401
     assert client.get("/api/tracks", headers={"Authorization": f"Bearer {token}"}).status_code == 401
     assert client.get("/api/playlists", headers={"Authorization": f"Bearer {token}"}).status_code == 401
-    assert client.get(f"/api/stream/{sample_track.id}?token={token}").status_code == 401
+    assert client.get(f"/api/stream/{sample_track.id}", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    assert client.get(f"/api/covers/{sample_track.id}", headers={"Authorization": f"Bearer {token}"}).status_code == 401
 
     # Проверяем WebSocket соединение с аннулированным токеном -> отклонение с WS_1008
-    with client.websocket_connect(f"/api/remote/ws?token={token}&device_id=ghost_dev") as ws:
+    with client.websocket_connect("/api/remote/ws?device_id=ghost_dev", headers={"Authorization": f"Bearer {token}"}) as ws:
         msg = ws.receive_json()
         assert msg["type"] == "error"
         with pytest.raises(WebSocketDisconnect) as exc:
@@ -414,16 +415,19 @@ def test_scan_path_traversal_containment(client, auth_headers):
         assert "системных" in detail or "недопустимый" in detail or "запрещено" in detail
 
 
-def test_qr_payload_length_restriction(client):
+def test_qr_payload_length_restriction(client, auth_headers):
     """Проверка защиты от DoS через генерацию гигантских QR-кодов."""
+    # Без авторизации отклоняется -> 401
+    assert client.get("/api/auth/qr/image?data=https://sentinel.music/test").status_code == 401
+
     # 1. Превышение лимита в 2048 символов -> HTTP 400 Bad Request
     giant_data = "X" * 3000
-    res_large = client.get(f"/api/auth/qr/image?data={giant_data}")
+    res_large = client.get(f"/api/auth/qr/image?data={giant_data}", headers=auth_headers)
     assert res_large.status_code == 400
     assert "максимальный размер" in res_large.json().get("detail", "").lower()
 
     # 2. Нормальный короткий QR-пейлоад -> HTTP 200 image/png
-    res_ok = client.get("/api/auth/qr/image?data=https://sentinel.music/test")
+    res_ok = client.get("/api/auth/qr/image?data=https://sentinel.music/test", headers=auth_headers)
     assert res_ok.status_code == 200
     assert res_ok.headers["content-type"] == "image/png"
 
@@ -498,8 +502,8 @@ def test_websocket_cswsh_protection(client, auth_user_and_token):
     # Попытка подключения с вредоносного внешнего веб-сайта
     try:
         with client.websocket_connect(
-            f"/api/remote/ws?token={token}&device_id=test_dev",
-            headers={"Origin": "https://evil-hacker.com"}
+            "/api/remote/ws?device_id=test_dev",
+            headers={"Authorization": f"Bearer {token}", "Origin": "https://evil-hacker.com"}
         ) as ws:
             pytest.fail("WebSocket должен отклонить неразрешенный Origin")
     except WebSocketDisconnect as e:

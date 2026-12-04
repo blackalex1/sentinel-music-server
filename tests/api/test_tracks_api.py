@@ -40,13 +40,21 @@ def test_audio_streaming_range_request(client, auth_user_and_token, sample_track
     assert res.headers.get("Content-Range") == f"bytes 0-511/{sample_track.file_size}"
     assert len(res.content) == 512
 
-    # 2. Потоковый запрос через query-параметр ?token= (как в <audio> плеере)
+    # 2. Потоковый запрос через ограниченный подписанный media-токен ?mt= (как в HTML5 <audio> плеере)
+    ticket_res = client.post("/api/auth/media-ticket", headers={"Authorization": f"Bearer {token}"})
+    assert ticket_res.status_code == 200
+    media_token = ticket_res.json()["media_token"]
+
     res_query = client.get(
-        f"/api/stream/{sample_track.id}?token={token}",
+        f"/api/stream/{sample_track.id}?mt={media_token}",
         headers={"Range": "bytes=512-1026"}
     )
     assert res_query.status_code == 206
     assert len(res_query.content) == 515
+
+    # 3. Сырой ?token= в query запрещён, а media_token не подходит для обычных REST API
+    assert client.get(f"/api/stream/{sample_track.id}?token={token}").status_code == 401
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {media_token}"}).status_code == 401
 
 
 def test_streaming_missing_file_404(client, auth_headers, db_session):
@@ -155,9 +163,11 @@ def test_tracks_mood_filtering(client, auth_headers, db_session):
     assert all(t["title"] == "Fast Jam" for t in res_shuffle.json())
 
 
-def test_delete_track_lifecycle(client, auth_headers, db_session, tmp_path):
+def test_delete_track_lifecycle(client, auth_headers, db_session, tmp_path, monkeypatch):
     import os
+    from core.config import settings
     from database.models import Track, PlayHistory, UserReaction, Playlist, PlaylistTrack
+    monkeypatch.setattr(settings, "MUSIC_DIR", str(tmp_path))
 
     # Создаем временный файл трека и файл субтитров (.lrc)
     audio_file = tmp_path / "song_to_delete.mp3"
@@ -336,7 +346,9 @@ def test_get_duplicates_report(client, auth_headers, db_session, tmp_path):
     assert res_q_empty.json()["total_groups"] == 0
 
 
-def test_delete_duplicates_batch(client, auth_headers, db_session, tmp_path):
+def test_delete_duplicates_batch(client, auth_headers, db_session, tmp_path, monkeypatch):
+    from core.config import settings
+    monkeypatch.setattr(settings, "MUSIC_DIR", str(tmp_path))
     file_mp3 = tmp_path / "dup1.mp3"
     file_mp3.write_bytes(b"dummy mp3 data")
     file_flac = tmp_path / "dup2.flac"
@@ -384,7 +396,9 @@ def test_delete_duplicates_batch(client, auth_headers, db_session, tmp_path):
     assert db_session.query(Track).filter(Track.id == t2.id).first() is not None
 
 
-def test_resolve_duplicate_group(client, auth_headers, db_session, tmp_path):
+def test_resolve_duplicate_group(client, auth_headers, db_session, tmp_path, monkeypatch):
+    from core.config import settings
+    monkeypatch.setattr(settings, "MUSIC_DIR", str(tmp_path))
     f_keep = tmp_path / "keep.flac"
     f_keep.write_bytes(b"keep this file")
     f_del1 = tmp_path / "del1.mp3"

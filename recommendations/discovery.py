@@ -417,38 +417,49 @@ class DiscoveryEngine:
 
         now = time.time()
         with self._lock:
-            # Если кэш пуст — пытаемся получить кандидатов из сети прямо сейчас
-            if not self._cache_candidates:
-                seeds = self.get_seed_artists(db, mood=mood)
-                seed_tracks = self.get_seed_tracks(db, limit=4, mood=mood)
-                try:
-                    self._cache_candidates = self._fetch_candidates_from_network(seeds, db, seed_tracks=seed_tracks)
-                except TypeError:
-                    self._cache_candidates = self._fetch_candidates_from_network(seeds, db)
-                self._last_refresh_ts = now
-            elif now - self._last_refresh_ts > self._cache_ttl and session_factory:
-                self.refresh_cache_in_background(session_factory)
+            cache_empty = not self._cache_candidates
+            need_bg_refresh = (not cache_empty) and (now - self._last_refresh_ts > self._cache_ttl) and bool(session_factory)
 
-            # 1. Извлекаем кандидата из сети
-            while self._cache_candidates:
+        if cache_empty:
+            seeds = self.get_seed_artists(db, mood=mood)
+            seed_tracks = self.get_seed_tracks(db, limit=4, mood=mood)
+            try:
+                fetched = self._fetch_candidates_from_network(seeds, db, seed_tracks=seed_tracks)
+            except TypeError:
+                fetched = self._fetch_candidates_from_network(seeds, db)
+            with self._lock:
+                if not self._cache_candidates:
+                    self._cache_candidates = fetched
+                elif fetched:
+                    self._cache_candidates.extend(fetched)
+                self._last_refresh_ts = time.time()
+        elif need_bg_refresh:
+            self.refresh_cache_in_background(session_factory)
+
+        # 1. Извлекаем кандидата из сети
+        while True:
+            with self._lock:
+                if not self._cache_candidates:
+                    break
                 cand = dict(self._cache_candidates.pop(0))
-                # Проверяем, чтобы трека не было в локальной фонотеке
-                existing = (
-                    db.query(Track.id)
-                    .filter(
-                        Track.artist.ilike(f"%{cand.get('artist', '')}%"),
-                        Track.title.ilike(f"%{cand.get('title', '')}%")
-                    )
-                    .first()
+
+            # Проверяем, чтобы трека не было в локальной фонотеке
+            existing = (
+                db.query(Track.id)
+                .filter(
+                    Track.artist.ilike(f"%{cand.get('artist', '')}%"),
+                    Track.title.ilike(f"%{cand.get('title', '')}%")
                 )
-                if not existing:
-                    cand["is_preview"] = True
-                    reason_base = cand.get("discovery_reason", "Новая музыка")
-                    if not has_ingestion:
-                        cand["discovery_reason"] = f"30с демо (нет плагинов скачивания) • {reason_base}"
-                    elif "30с демо" not in reason_base:
-                        cand["discovery_reason"] = f"30с демо (пока буфер загружается) • {reason_base}"
-                    return cand
+                .first()
+            )
+            if not existing:
+                cand["is_preview"] = True
+                reason_base = cand.get("discovery_reason", "Новая музыка")
+                if not has_ingestion:
+                    cand["discovery_reason"] = f"30с демо (нет плагинов скачивания) • {reason_base}"
+                elif "30с демо" not in reason_base:
+                    cand["discovery_reason"] = f"30с демо (пока буфер загружается) • {reason_base}"
+                return cand
 
         # Если запрошены строго треки из интернета (например, 100% новое) — никогда не берем треки из медиатеки!
         if only_network:

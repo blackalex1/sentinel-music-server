@@ -3,12 +3,87 @@
  */
 
 import { state, updateState } from '../core/state.js';
-import { fetchPlaylists, fetchPlaylistDetails } from '../api.js';
+import { fetchPlaylists, fetchPlaylistDetails, renamePlaylist } from '../api.js';
 import { playTrack } from '../player.js';
 import { showToast, escapeHtml } from './toast.js';
+import { showPrompt } from './dialogs/notifications.js';
 import { disconnectTracksScrollObserver, setHasMoreLibraryTracks, renderTracksTable } from './trackList.js';
 import { switchView } from './navigation.js';
 import { icon } from '../core/icons.js';
+
+const RESERVED_PLAYLIST_TITLES = new Set(['поток', 'stream', 'discovery_buffer']);
+
+function filterUserPlaylists(playlists) {
+  return (playlists || []).filter(
+    pl => pl && pl.title && !RESERVED_PLAYLIST_TITLES.has(pl.title.trim().toLowerCase())
+  );
+}
+
+function updatePlaylistDetailHeader(details) {
+  const titleEl = document.getElementById('playlistDetailTitle');
+  const tracks = details && Array.isArray(details.tracks) ? details.tracks : [];
+  if (titleEl && details) {
+    titleEl.innerHTML = `<span style="display: inline-flex; align-items: center; gap: 8px;">${icon('folder', { size: 20 })} <span>${escapeHtml(details.title)}</span></span> <span style="font-size: 0.88rem; font-weight: 500; color: var(--text-secondary); margin-left: 10px;">${tracks.length} треков</span>`;
+  }
+  const btnRename = document.getElementById('btnRenamePlaylist');
+  if (btnRename) {
+    btnRename.style.display = details && Number(details.id) > 0 ? 'inline-flex' : 'none';
+  }
+}
+
+export async function promptRenamePlaylist(pl) {
+  if (!pl || Number(pl.id) <= 0) return;
+
+  const newTitle = await showPrompt({
+    title: 'Переименовать плейлист',
+    subtitle: 'Новое название синхронизируется со всеми устройствами',
+    placeholder: 'Название плейлиста',
+    defaultValue: pl.title || '',
+    confirmText: 'Сохранить',
+    cancelText: 'Отмена',
+    icon: 'edit'
+  });
+
+  if (newTitle === null) return;
+  const clean = String(newTitle).trim();
+  if (!clean) {
+    showToast('Название плейлиста не может быть пустым', 'alert');
+    return;
+  }
+  if (clean.length > 200) {
+    showToast('Название плейлиста слишком длинное (максимум 200 символов)', 'alert');
+    return;
+  }
+  if (RESERVED_PLAYLIST_TITLES.has(clean.toLowerCase())) {
+    showToast('Это название зарезервировано системой', 'alert');
+    return;
+  }
+  if (clean === (pl.title || '').trim()) {
+    return;
+  }
+
+  try {
+    const updated = await renamePlaylist(pl.id, clean);
+    const finalTitle = updated?.title || clean;
+
+    const updatedPlaylists = (state.playlists || []).map(item =>
+      item.id === pl.id ? { ...item, title: finalTitle, updated_at: updated?.updated_at || item.updated_at } : item
+    );
+    updateState('playlists', updatedPlaylists);
+
+    if (state.activePlaylist && state.activePlaylist.id === pl.id) {
+      const nextActive = { ...state.activePlaylist, title: finalTitle };
+      updateState('activePlaylist', nextActive);
+      updatePlaylistDetailHeader(nextActive);
+    }
+
+    await loadPlaylistsData();
+    showToast(`Плейлист переименован в «${finalTitle}»`, 'checkCircle');
+  } catch (err) {
+    console.error('Ошибка переименования плейлиста:', err);
+    showToast(err.message || 'Не удалось переименовать плейлист', 'xCircle');
+  }
+}
 
 export async function loadPlaylistsData() {
   const playlists = await fetchPlaylists();
@@ -21,7 +96,7 @@ export function renderPlaylistsGrid(playlists) {
   const container = document.getElementById('playlistsGridContainer');
   if (!container) return;
 
-  const validPlaylists = (playlists || []).filter(pl => pl && pl.title && !['поток', 'stream', 'discovery_buffer'].includes(pl.title.trim().toLowerCase()));
+  const validPlaylists = filterUserPlaylists(playlists);
 
   if (validPlaylists.length === 0) {
     container.innerHTML = `
@@ -52,13 +127,26 @@ export function renderPlaylistsGrid(playlists) {
       <div style="width: 100%; aspect-ratio: 1; background: #252525; border-radius: var(--radius-sm); display: flex; align-items: center; justify-content: center; color: var(--primary);">
         ${icon('music', { size: 36 })}
       </div>
-      <div style="font-weight: 700; font-size: 1rem; color: #fff; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-        ${escapeHtml(pl.title)}
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 6px;">
+        <div style="font-weight: 700; font-size: 1rem; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;">
+          ${escapeHtml(pl.title)}
+        </div>
+        <button type="button" class="btn-icon btn-rename-playlist" title="Переименовать плейлист" aria-label="Переименовать плейлист" style="padding: 4px; flex-shrink: 0;">
+          ${icon('edit', { size: 15 })}
+        </button>
       </div>
       <div style="font-size: 0.8rem; color: var(--text-secondary);">
         ${pl.track_count} треков
       </div>
     `;
+
+    const renameBtn = card.querySelector('.btn-rename-playlist');
+    if (renameBtn) {
+      renameBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        promptRenamePlaylist(pl);
+      });
+    }
 
     card.addEventListener('mouseenter', () => {
       card.style.background = '#282828';
@@ -91,14 +179,12 @@ export async function openPlaylistDetails(pl) {
 
     const catalog = document.getElementById('playlistsCatalogSection');
     const detail = document.getElementById('playlistDetailSection');
-    const titleEl = document.getElementById('playlistDetailTitle');
 
     if (catalog) catalog.style.display = 'none';
     if (detail) detail.style.display = 'block';
 
-    if (titleEl) {
-      titleEl.innerHTML = `<span style="display: inline-flex; align-items: center; gap: 8px;">${icon('folder', { size: 20 })} <span>${escapeHtml(details.title)}</span></span> <span style="font-size: 0.88rem; font-weight: 500; color: var(--text-secondary); margin-left: 10px;">${tracks.length} треков</span>`;
-    }
+    updatePlaylistDetailHeader(details);
+    renderSidebarPlaylists(state.playlists);
 
     switchView('playlists', false);
     renderTracksTable(tracks, 'playlistTracksContainer');
@@ -116,6 +202,7 @@ export function closePlaylistDetails() {
   if (detail) detail.style.display = 'none';
   const container = document.getElementById('playlistTracksContainer');
   if (container) container.innerHTML = '';
+  renderSidebarPlaylists(state.playlists);
 }
 
 export function initPlaylistsUI() {
@@ -123,6 +210,15 @@ export function initPlaylistsUI() {
   if (btnBack) {
     btnBack.addEventListener('click', () => {
       closePlaylistDetails();
+    });
+  }
+
+  const btnRename = document.getElementById('btnRenamePlaylist');
+  if (btnRename) {
+    btnRename.addEventListener('click', () => {
+      if (state.activePlaylist && Number(state.activePlaylist.id) > 0) {
+        promptRenamePlaylist(state.activePlaylist);
+      }
     });
   }
 
@@ -177,14 +273,33 @@ export function renderSidebarPlaylists(playlists) {
   const list = document.getElementById('sidebarPlaylistsList');
   if (!list) return;
 
-  const validPlaylists = (playlists || []).filter(pl => pl && pl.title && !['поток', 'stream', 'discovery_buffer'].includes(pl.title.trim().toLowerCase()));
+  const validPlaylists = filterUserPlaylists(playlists);
 
   list.innerHTML = '';
   validPlaylists.forEach(pl => {
     const item = document.createElement('div');
     item.className = 'playlist-nav-item';
-    item.innerHTML = `<span style="display: flex; align-items: center; gap: 8px;">${icon('folder', { size: 15 })} <span>${escapeHtml(pl.title)}</span></span>`;
+    if (state.activePlaylist && state.activePlaylist.id === pl.id) {
+      item.classList.add('active');
+    }
+    item.innerHTML = `
+      <span class="playlist-nav-label">
+        ${icon('folder', { size: 15 })}
+        <span class="playlist-nav-title">${escapeHtml(pl.title)}</span>
+      </span>
+      <button type="button" class="btn-icon playlist-nav-rename-btn" title="Переименовать плейлист" aria-label="Переименовать плейлист">
+        ${icon('edit', { size: 13 })}
+      </button>
+    `;
     item.title = pl.title;
+
+    const renameBtn = item.querySelector('.playlist-nav-rename-btn');
+    if (renameBtn) {
+      renameBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        promptRenamePlaylist(pl);
+      });
+    }
 
     item.addEventListener('click', () => {
       openPlaylistDetails(pl);

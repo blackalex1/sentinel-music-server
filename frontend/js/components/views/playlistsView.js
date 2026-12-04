@@ -24,11 +24,14 @@ export function renderPlaylistsView() {
       <!-- Детальный просмотр треков открытого плейлиста -->
       <div id="playlistDetailSection" style="display: none;">
         <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; flex-wrap: wrap; gap: 16px;">
-          <div style="display: flex; align-items: center; gap: 14px;">
+          <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
             <button class="btn-secondary" id="btnBackToPlaylists" style="display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px;">
               ${icon('chevronLeft', { size: 16 })} <span>Назад к плейлистам</span>
             </button>
             <h2 id="playlistDetailTitle" style="font-size: 1.4rem; font-weight: 800; margin: 0;"></h2>
+            <button type="button" class="btn-icon" id="btnRenamePlaylist" title="Переименовать плейлист" aria-label="Переименовать плейлист">
+              ${icon('edit', { size: 17 })}
+            </button>
           </div>
           <div style="display: flex; gap: 8px;">
             <button class="btn-primary" id="btnPlayAllPlaylist">

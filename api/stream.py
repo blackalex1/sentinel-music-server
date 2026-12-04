@@ -1,8 +1,11 @@
 import os
+import logging
 from typing import Optional, List
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger("sentinel.stream")
 
 from database.db import get_db, SessionLocal
 from database.models import User, UserReaction, Track, PlayHistory
@@ -85,6 +88,7 @@ def log_playback_event(
         raise HTTPException(status_code=404, detail="Трек не найден")
 
     ph = PlayHistory(
+        user_id=current_user.id,
         track_id=payload.track_id,
         listened_duration=max(0.0, float(payload.listened_duration)),
         completed=bool(payload.completed),
@@ -131,9 +135,6 @@ def stop_analytics(
     """Останавливает фоновый анализ (требуются права администратора)."""
     library_analyzer.stop_analysis()
     return {"status": "stopped", "details": library_analyzer.get_status(db)}
-
-
-from pydantic import BaseModel
 
 
 class TrackImportRequest(BaseModel):
@@ -185,9 +186,22 @@ async def set_reaction(
     Установка лайка/дизлайка для трека.
     Обучает персональный профиль рекомендаций и оповещает подключенные плагины.
     """
-    reaction = db.query(UserReaction).filter(UserReaction.track_id == track_id).first()
+    track = db.query(Track).filter(Track.id == track_id).first()
+    if not track:
+        raise HTTPException(status_code=404, detail="Трек не найден")
+
+    reaction = (
+        db.query(UserReaction)
+        .filter(UserReaction.track_id == track_id, UserReaction.user_id == current_user.id)
+        .first()
+    )
     if not reaction:
-        reaction = UserReaction(track_id=track_id)
+        reaction = UserReaction(
+            user_id=current_user.id,
+            track_id=track_id,
+            is_liked=False,
+            is_disliked=False,
+        )
         db.add(reaction)
 
     if is_like:

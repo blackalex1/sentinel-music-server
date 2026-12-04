@@ -1,7 +1,9 @@
 import os
-from fastapi import APIRouter, Depends, HTTPException, Header
+import logging
+from fastapi import APIRouter, Depends, HTTPException, Header, Request, Response
 from sqlalchemy.orm import Session
 
+from core.config import get_music_dir
 from database.db import get_db
 from database.models import Track, User
 from streaming.streamer import (
@@ -10,17 +12,20 @@ from streaming.streamer import (
     get_active_stream_path
 )
 from core.security import is_safe_track_file_path
-from api.deps import get_current_user
+from api.deps import get_media_user
+
+logger = logging.getLogger("sentinel.streaming")
 
 router = APIRouter(tags=["Аудиостриминг"])
 
 
 @router.get("/stream/{track_id}")
+@router.head("/stream/{track_id}", include_in_schema=False)
 def stream_track(
     track_id: int,
+    request: Request,
     range: str | None = Header(None),
-    token: str | None = None,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_media_user),
     db: Session = Depends(get_db)
 ):
     """Потоковый стриминг аудиофайла (FLAC / MP3) с поддержкой перемотки (HTTP 206)."""
@@ -37,12 +42,12 @@ def stream_track(
         if active_path and os.path.exists(active_path) and os.path.dirname(active_path) == os.path.dirname(target_path or ""):
             target_path = active_path
 
-    # Самодиагностика и самовосстановление путей (например, после перемещения в Saved_Discoveries)
+    # Самовосстановление пути при перемещении трека между discovery_buffer и Saved_Discoveries
     if not target_path or not os.path.exists(target_path):
         recovered_path = None
         if track.file_path:
             filename = os.path.basename(track.file_path)
-            music_dir = os.getenv("MUSIC_DIR") or "/music"
+            music_dir = get_music_dir()
             candidates = [
                 os.path.join(music_dir, "Saved_Discoveries", filename),
                 os.path.join(music_dir, "discovery_buffer", filename),
@@ -61,28 +66,12 @@ def stream_track(
                 db.rollback()
             target_path = recovered_path
         else:
-            # Self-healing: если файл окончательно отсутствует на диске и не может быть восстановлен,
-            # удаляем фантомную запись из БД
-            try:
-                from database.models import PlayHistory, UserReaction, PlaylistTrack
-                db.query(PlayHistory).filter(PlayHistory.track_id == track.id).delete()
-                db.query(UserReaction).filter(UserReaction.track_id == track.id).delete()
-                db.query(PlaylistTrack).filter(PlaylistTrack.track_id == track.id).delete()
-                try:
-                    from recommendations.buffer_manager import discovery_buffer_manager
-                    discovery_buffer_manager.handle_track_deletion(track.id)
-                except Exception:
-                    pass
-                db.delete(track)
-                db.commit()
-                print(f"[Stream Self-Healing] Файл трека #{track_id} ({track.artist} - {track.title}) отсутствовал на диске и был удален из фонотеки.")
-            except Exception as e:
-                db.rollback()
-                print(f"[Stream Self-Healing] Ошибка удаления отсутствующего трека: {e}")
-
+            logger.warning(
+                f"[Stream] Аудиофайл трека #{track_id} ({track.artist} - {track.title}) не найден по пути: {track.file_path}"
+            )
             raise HTTPException(
                 status_code=404,
-                detail="Аудиофайл трека отсутствует на диске. Запись была автоматически удалена из фонотеки."
+                detail="Аудиофайл трека не найден на диске."
             )
 
     if not is_safe_track_file_path(target_path):
@@ -123,5 +112,15 @@ def stream_track(
         extra_headers["X-Audio-Peak-dB"] = str(peak_db)
     if extra_headers:
         extra_headers["Access-Control-Expose-Headers"] = "X-Audio-Gain-dB, X-Audio-Loudness-LUFS, X-Audio-Peak-dB"
+
+    if request.method == "HEAD":
+        file_size = os.path.getsize(target_path)
+        head_headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Type": mime_type,
+            "Content-Length": str(file_size),
+            **extra_headers,
+        }
+        return Response(status_code=200, headers=head_headers)
 
     return stream_audio_file(target_path, range, mime_type=mime_type, extra_headers=extra_headers)

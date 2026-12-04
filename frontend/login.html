@@ -165,7 +165,7 @@
 
   <!-- Модульная логика страницы авторизации -->
   <script type="module">
-    import { getAuthToken, setAuthToken, setCurrentUser, clearAuthToken, getServerHost, setServerHost, isTauri } from './js/config.js';
+    import { getAuthToken, setAuthToken, setMediaToken, setCurrentUser, clearAuthToken, getServerHost, setServerHost, isTauri } from './js/config.js';
     import { checkAuthStatus, apiLogin, apiRegister, apiFetch } from './js/api.js';
 
     let currentMode = 'login'; // 'login' | 'register' | 'token'
@@ -359,6 +359,7 @@
         if (res.ok) {
           const userData = await res.json().catch(() => ({ username }));
           setAuthToken(token);
+          if (userData.media_token) setMediaToken(userData.media_token);
           setCurrentUser(userData.username ? userData : { username });
           window.location.replace('index.html');
         } else {
@@ -506,6 +507,7 @@
 
         if (res.ok && data.token) {
           setAuthToken(data.token);
+          if (data.media_token) setMediaToken(data.media_token);
           setCurrentUser({ username: data.username || username });
           // Мгновенный переход в приложение
           window.location.replace('index.html');

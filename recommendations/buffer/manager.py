@@ -2,12 +2,13 @@ import os
 import time
 import shutil
 import threading
+from pathlib import Path
 from datetime import datetime
 from typing import List, Dict, Any, Optional, Callable
 from sqlalchemy.orm import Session
 
 from database.models import Track, UserReaction
-from core.config import settings
+from core.config import get_music_dir
 from recommendations.buffer.constants import (
     BUFFER_SUBDIR,
     TARGET_BUFFER_SIZE,
@@ -38,7 +39,7 @@ class DiscoveryBufferManager:
     HISTORY_FILENAME = HISTORY_FILENAME
 
     def __init__(self, music_dir: Optional[str] = None, session_factory=None):
-        self.music_dir = os.path.abspath(music_dir or settings.MUSIC_DIR)
+        self.music_dir = os.path.abspath(music_dir or get_music_dir())
         self.buffer_dir = os.path.join(self.music_dir, self.BUFFER_SUBDIR)
         self._session_factory = session_factory
         self._stream_hooks: Dict[str, Any] = {}
@@ -111,12 +112,13 @@ class DiscoveryBufferManager:
         """
         Сканирует буферную папку и связывает скачанные файлы с базой данных и журналом.
         """
-        self.cleaner.sync_buffer_files(
-            db=db,
-            history=self.history,
-            buffer_subdir=self.BUFFER_SUBDIR,
-            retention_days=self.RETENTION_DAYS
-        )
+        with self._lock:
+            self.cleaner.sync_buffer_files(
+                db=db,
+                history=self.history,
+                buffer_subdir=self.BUFFER_SUBDIR,
+                retention_days=self.RETENTION_DAYS
+            )
 
     def get_next_buffered_track(self, db: Session, mood: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """
@@ -169,12 +171,16 @@ class DiscoveryBufferManager:
 
         track = chosen_track
 
-        # Переводим статус в 'played'
+        # Переводим статус в 'played' под блокировкой (reload чтобы не потерять параллельные правки)
         with self._lock:
-            chosen_rec["status"] = "played"
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            chosen_rec["played_in_stream_at"] = now_str
-            self.save_history(records)
+            fresh_records = self.load_history()
+            chosen_key = chosen_rec.get("track_id")
+            for rec in fresh_records:
+                if rec.get("track_id") == chosen_key and rec.get("status") == "buffered":
+                    rec["status"] = "played"
+                    rec["played_in_stream_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    break
+            self.save_history(fresh_records)
 
         # Запускаем фоновую дозагрузку буфера, чтобы в нем всегда было 2-3 трека
         if self._session_factory:
@@ -189,17 +195,17 @@ class DiscoveryBufferManager:
         - При дизлайке (💔) файл немедленно удаляется из буфера и БД.
         - При снятии лайка/дизлайка файл НЕ удаляется, просто обновляется статус в истории.
         """
-        records = self.load_history()
-        target_rec = None
-        for r in records:
-            if r.get("track_id") == track_id:
-                target_rec = r
-                break
-
-        if not target_rec:
-            return False
-
         with self._lock:
+            records = self.load_history()
+            target_rec = None
+            for r in records:
+                if r.get("track_id") == track_id:
+                    target_rec = r
+                    break
+
+            if not target_rec:
+                return False
+
             if is_like:
                 target_rec["liked"] = True
                 target_rec["liked_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -207,18 +213,20 @@ class DiscoveryBufferManager:
 
                 # Опционально перемещаем файл из discovery_buffer в основную папку фонотеки
                 old_path = target_rec.get("file_path")
-                if old_path and os.path.exists(old_path) and self.BUFFER_SUBDIR in old_path:
+                is_in_buffer = bool(old_path and self.BUFFER_SUBDIR.lower() in {p.lower() for p in Path(old_path).parts[:-1]})
+                if old_path and os.path.exists(old_path) and is_in_buffer:
                     try:
                         fav_dir = os.path.join(self.music_dir, SAVED_DISCOVERIES_DIRNAME)
                         os.makedirs(fav_dir, exist_ok=True)
                         filename = os.path.basename(old_path)
                         new_path = os.path.join(fav_dir, filename)
+                        if os.path.exists(new_path) and os.path.abspath(old_path) != os.path.abspath(new_path):
+                            stem, ext = os.path.splitext(filename)
+                            new_path = os.path.join(fav_dir, f"{stem}_{track_id}{ext}")
 
                         is_streaming_fn = self._stream_hooks.get("is_streaming")
                         schedule_removal_fn = self._stream_hooks.get("schedule_removal")
                         if is_streaming_fn and is_streaming_fn(track_id):
-                            # Если трек сейчас активно воспроизводится, копируем файл для непрерывности
-                            # и откладываем удаление оригинала, чтобы избежать WinError 32
                             shutil.copy2(old_path, new_path)
                             if schedule_removal_fn:
                                 schedule_removal_fn(old_path, delay_seconds=300)
@@ -229,6 +237,14 @@ class DiscoveryBufferManager:
                                 shutil.copy2(old_path, new_path)
                                 if schedule_removal_fn:
                                     schedule_removal_fn(old_path, delay_seconds=300)
+
+                        old_lrc = os.path.splitext(old_path)[0] + ".lrc"
+                        if os.path.exists(old_lrc):
+                            new_lrc = os.path.splitext(new_path)[0] + ".lrc"
+                            try:
+                                shutil.copy2(old_lrc, new_lrc)
+                            except Exception:
+                                pass
 
                         target_rec["file_path"] = new_path
                         if db:
@@ -314,11 +330,12 @@ class DiscoveryBufferManager:
         Проверяет срок жизни нелайкнутых треков (TTL = 3 дня).
         Удаляет файл с диска и запись из БД, но сохраняет метаданные в журнале навсегда.
         """
-        return self.cleaner.cleanup_expired_tracks(
-            db,
-            self.history,
-            is_streaming_fn=self._stream_hooks.get("is_streaming")
-        )
+        with self._lock:
+            return self.cleaner.cleanup_expired_tracks(
+                db,
+                self.history,
+                is_streaming_fn=self._stream_hooks.get("is_streaming")
+            )
 
     def refill_buffer(self, db: Session):
         """

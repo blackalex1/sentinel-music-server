@@ -5,7 +5,7 @@
  */
 
 import { state, updateState, onStateChange } from './core/state.js';
-import { getApiBase } from './config.js';
+import { buildCoverUrl } from './config.js';
 import { fetchLyrics, refreshLyrics } from './api.js';
 import { seekTime } from './player.js';
 
@@ -135,7 +135,7 @@ function updateLyricsOverlayTrackInfo(track) {
   if (headerTitle) headerTitle.textContent = track.title || 'Трек не выбран';
   if (headerArtist) headerArtist.textContent = track.artist || 'Sentinel Music';
 
-  const coverUrl = track.cover_url || (track.id && typeof track.id === 'number' && track.id > 0 ? `${getApiBase()}/api/covers/${track.id}` : '');
+  const coverUrl = buildCoverUrl(track);
 
   if (headerCover) {
     if (coverUrl) {

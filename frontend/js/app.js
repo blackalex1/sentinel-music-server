@@ -4,8 +4,8 @@
  */
 
 import { state, updateState } from './core/state.js';
-import { getAuthToken, clearAuthToken } from './config.js';
-import { apiFetch, checkAuthStatus } from './api.js';
+import { getAuthToken, clearAuthToken, setMediaToken, getMediaToken, isMediaTokenStale } from './config.js';
+import { apiFetch, checkAuthStatus, ensureMediaToken } from './api.js';
 import { initPlayer, togglePlay, nextTrack, prevTrack, seekTime, setVolume, toggleMute, toggleShuffle, toggleRepeat, restorePlaybackSession, restorePlaybackFromRemote } from './player.js';
 import { initStream } from './services/stream.js';
 import { initLyrics, toggleLyricsOverlay } from './lyrics.js';
@@ -51,6 +51,11 @@ async function bootstrapApp() {
       const res = await apiFetch('/api/auth/me');
       if (res.ok) {
         const user = await res.json();
+        if (user.media_token) {
+          setMediaToken(user.media_token);
+        } else if (!getMediaToken() || isMediaTokenStale()) {
+          await ensureMediaToken(true);
+        }
         updateState('isAuthenticated', true);
         updateState('currentUser', user);
         updateUserInfoUI(user);

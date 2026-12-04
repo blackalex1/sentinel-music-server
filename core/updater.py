@@ -10,6 +10,7 @@
 import os
 import sys
 import time
+import signal
 import shutil
 import logging
 import threading
@@ -32,19 +33,17 @@ def get_current_app_version() -> str:
                     return v
     except Exception:
         pass
-    return "0.0.3"
+    return "0.0.6"
 
 
 CURRENT_VERSION = get_current_app_version()
 
-# Проверенные высокоскоростные зеркала GitHub для устойчивости в любых сетях
+# Официальный репозиторий GitHub; дополнительные зеркала допускаются только явной конфигурацией
 GITHUB_REPO_PATH = "blackalex1/sentinel-music-server"
-MIRRORS = [
-    f"https://github.com/{GITHUB_REPO_PATH}.git",
-    f"https://ghfast.top/https://github.com/{GITHUB_REPO_PATH}.git",
-    f"https://gh-proxy.com/https://github.com/{GITHUB_REPO_PATH}.git",
-    f"https://githubproxy.cc/https://github.com/{GITHUB_REPO_PATH}.git",
+_extra_mirrors = [
+    m.strip() for m in os.getenv("SENTINEL_UPDATE_MIRRORS", "").split(",") if m.strip()
 ]
+MIRRORS = [f"https://github.com/{GITHUB_REPO_PATH}.git"] + _extra_mirrors
 
 
 def is_git_repository() -> bool:
@@ -101,9 +100,10 @@ def is_in_docker() -> bool:
 
 def write_update_trigger(target_version: str = "") -> str:
     """Записывает файл-триггер в постоянный том data для автообновления хостом."""
-    from core.config import settings
-    os.makedirs(settings.DATA_DIR, exist_ok=True)
-    trigger_file = os.path.join(settings.DATA_DIR, "update.trigger")
+    from core.config import get_data_dir
+    data_dir = get_data_dir()
+    os.makedirs(data_dir, exist_ok=True)
+    trigger_file = os.path.join(data_dir, "update.trigger")
     with open(trigger_file, "w", encoding="utf-8") as f:
         f.write(f"target_version={target_version}\ntimestamp={time.time()}\n")
     return trigger_file
@@ -224,16 +224,17 @@ def schedule_server_restart(delay_seconds: float = 1.5):
                 executable = sys.executable
                 args = [executable] + sys.argv
                 if os.name == "nt":
-                    # На Windows запускаем новый процесс и выходим
+                    # На Windows запускаем новый процесс и корректно завершаем текущий через SIGTERM
                     subprocess.Popen(args, cwd=SERVER_ROOT)
-                    os._exit(0)
+                    signal.raise_signal(signal.SIGTERM)
+                    return
                 else:
                     os.execv(executable, args)
         except Exception as e:
             logger.warning(f"[Updater] Не удалось выполнить os.execv: {e}")
 
-        # Гарантированный выход для перезапуска супервизором / Docker
-        os._exit(0)
+        # Корректный сигнал завершения для выполнения lifespan/shutdown обработчиков и перезапуска супервизором / Docker
+        signal.raise_signal(signal.SIGTERM)
 
     t = threading.Thread(target=_restart_worker, daemon=True, name="sentinel-updater-restart")
     t.start()

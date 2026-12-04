@@ -67,6 +67,24 @@ def _is_safe_plugin_path(path: str, trusted_base_dir: str) -> bool:
         return False
 
 
+def _match_plugin(plugin: BasePlugin, target_plugin: str, target_source: str) -> bool:
+    """Точное сопоставление плагина без коллизий подстрок (например, hitmo vs hitmos)."""
+    p_name = getattr(plugin, "name", "") or ""
+    if target_plugin:
+        return p_name == target_plugin
+    if not target_source:
+        return False
+    ts = target_source.lower().strip()
+    pn_low = p_name.lower()
+    p_short = pn_low
+    for suffix in ("ingestionplugin", "plugin"):
+        if p_short.endswith(suffix):
+            p_short = p_short[: -len(suffix)]
+            break
+    p_src = str(getattr(plugin, "source", "") or "").lower().strip()
+    return ts in {pn_low, p_short, p_src}
+
+
 class PluginManager:
     """
     Менеджер динамической загрузки плагинов из папки plugins/.
@@ -84,6 +102,7 @@ class PluginManager:
             if env_val:
                 self.allowed_plugins = {p.strip() for p in env_val.split(",") if p.strip()}
         self._plugins: List[BasePlugin] = []
+        self._disabled_plugin_dirs: Set[str] = set()
         self.circuit_breaker = PluginCircuitBreaker()
 
     def set_plugins(self, plugins: List[BasePlugin]) -> None:
@@ -124,11 +143,9 @@ class PluginManager:
     def load_plugins(self) -> int:
         """Сканирует папку plugins/ и загружает все найденные модули и пакеты."""
         self._plugins.clear()
+        self._disabled_plugin_dirs.clear()
         if not os.path.exists(self.plugins_dir):
             return 0
-
-        if self.plugins_dir not in sys.path:
-            sys.path.insert(0, self.plugins_dir)
 
         loaded_count = 0
         seen_names = set()
@@ -137,17 +154,20 @@ class PluginManager:
             if item.startswith("_") or item.startswith(".") or item.endswith(".example"):
                 continue
 
+            item_path = os.path.join(self.plugins_dir, item)
+            is_py_file = os.path.isfile(item_path) and item.endswith(".py")
+            stem = item[:-3] if is_py_file else item
+
             # Валидация имени плагина: белый список символов против path traversal / инъекций
-            if not SAFE_PLUGIN_NAME_REGEX.match(item):
+            if not SAFE_PLUGIN_NAME_REGEX.match(stem):
                 print(f"[PluginManager] Предупреждение: имя плагина '{item}' содержит недопустимые символы. Пропуск.")
                 continue
 
             # Проверка белого списка разрешенных плагинов (если настроен)
-            if self.allowed_plugins is not None and item not in self.allowed_plugins:
+            if self.allowed_plugins is not None and item not in self.allowed_plugins and stem not in self.allowed_plugins:
                 print(f"[PluginManager] Плагин '{item}' не входит в белый список разрешенных плагинов. Пропуск.")
                 continue
 
-            item_path = os.path.join(self.plugins_dir, item)
             file_path = None
             search_locations = None
             pkg_name = None
@@ -156,11 +176,11 @@ class PluginManager:
                 init_file = os.path.join(item_path, "__init__.py")
                 if os.path.exists(init_file):
                     file_path = init_file
-                    pkg_name = f"plugins.{item}"
+                    pkg_name = f"plugins.{stem}"
                     search_locations = [item_path]
-            elif item.endswith(".py"):
+            elif is_py_file:
                 file_path = item_path
-                pkg_name = f"plugins.{os.path.splitext(item)[0]}"
+                pkg_name = f"plugins.{stem}"
 
             if not pkg_name or not file_path:
                 continue
@@ -171,7 +191,6 @@ class PluginManager:
                 continue
 
             try:
-                # Безопасная загрузка спецификации напрямую из проверенного локального файла (без вызова неконтролируемого importlib.import_module)
                 if search_locations:
                     spec = importlib.util.spec_from_file_location(
                         pkg_name,
@@ -189,15 +208,20 @@ class PluginManager:
                     continue
 
                 # Алиас для обратной совместимости
-                sys.modules[f"server_plugin_{item}"] = module
+                sys.modules[f"server_plugin_{stem}"] = module
+
+                has_enabled_in_item = False
+                has_any_plugin_class = False
 
                 # Ищем все классы, наследующие BasePlugin (кроме самого BasePlugin)
                 for _, obj in inspect.getmembers(module, inspect.isclass):
                     if issubclass(obj, BasePlugin) and obj is not BasePlugin:
+                        has_any_plugin_class = True
                         if getattr(obj, "name", None) in seen_names:
                             continue
                         plugin_instance = obj()
                         if plugin_instance.enabled:
+                            has_enabled_in_item = True
                             # Автоматическое обнаружение статических UI компонентов плагина
                             if os.path.isdir(item_path):
                                 ui_dir = os.path.join(item_path, "ui")
@@ -207,13 +231,20 @@ class PluginManager:
                                         plugin_instance.ui_entry = f"/plugins/{item}/index.js"
                                     if not getattr(plugin_instance, "ui_styles", None) and os.path.exists(os.path.join(ui_dir, "styles.css")):
                                         plugin_instance.ui_styles = f"/plugins/{item}/styles.css"
+                            loaded_count += 1
+                        else:
+                            plugin_instance.has_ui = False
 
-                            self._plugins.append(plugin_instance)
-                            if getattr(obj, "name", None):
-                                seen_names.add(obj.name)
+                        self._plugins.append(plugin_instance)
+                        if getattr(obj, "name", None):
+                            seen_names.add(obj.name)
+                        if plugin_instance.enabled:
                             ui_info = f" [UI: {plugin_instance.ui_entry}]" if getattr(plugin_instance, "has_ui", False) else ""
                             print(f"[PluginManager] Загружен плагин: {plugin_instance.name} v{plugin_instance.version} (priority: {getattr(plugin_instance, 'priority', 100)}){ui_info}")
-                            loaded_count += 1
+                        else:
+                            print(f"[PluginManager] Плагин зарегистрирован как отключенный: {plugin_instance.name} v{plugin_instance.version}")
+                if has_any_plugin_class and not has_enabled_in_item and os.path.isdir(item_path):
+                    self._disabled_plugin_dirs.add(item)
             except Exception as e:
                 print(f"[PluginManager] Ошибка загрузки плагина {item}: {e}")
 
@@ -237,6 +268,8 @@ class PluginManager:
             if not SAFE_PLUGIN_NAME_REGEX.match(item):
                 continue
             if self.allowed_plugins is not None and item not in self.allowed_plugins:
+                continue
+            if item in self._disabled_plugin_dirs:
                 continue
 
             item_path = os.path.join(self.plugins_dir, item)
@@ -268,16 +301,16 @@ class PluginManager:
         return mounted
 
     async def startup(self, context: Dict[str, Any]) -> None:
-        """Оповещает все плагины о запуске сервера."""
-        for p in self._plugins:
+        """Оповещает все активные плагины о запуске сервера."""
+        for p in self.iter_enabled_plugins():
             try:
                 await p.on_startup(context)
             except Exception as e:
                 print(f"[PluginManager] Ошибка в on_startup плагина {p.name}: {e}")
 
     async def shutdown(self) -> None:
-        """Оповещает все плагины об остановке."""
-        for p in self._plugins:
+        """Оповещает все активные плагины об остановке."""
+        for p in self.iter_enabled_plugins():
             try:
                 await p.on_shutdown()
             except Exception as e:
@@ -297,27 +330,30 @@ class PluginManager:
         Поддерживает исключение определенных источников (exclude_sources)
         и режим принудительной замены файла (force_replace).
         """
-        excluded = [s.lower().strip() for s in (exclude_sources or []) if s]
+        excluded = {s.lower().strip() for s in (exclude_sources or []) if s}
         for p in self._plugins:
+            if not getattr(p, "enabled", True):
+                continue
             p_name = p.name.lower()
-            if any(exc in p_name for exc in excluded):
-                print(f"[PluginManager] Пропуск плагина {p.name} (в списке исключений: {excluded})")
+            p_short = p_name.removesuffix("ingestionplugin").removesuffix("plugin")
+            p_src = str(getattr(p, "source", "") or "").lower().strip()
+            if excluded and ({p_name, p_short, p_src} & excluded):
+                print(f"[PluginManager] Пропуск плагина {p.name} (в списке исключений: {sorted(excluded)})")
                 continue
 
             try:
-                try:
-                    handled = await p.on_track_import_request(
-                        artist,
-                        title,
-                        destination=destination,
-                        force_replace=force_replace,
-                        exclude_sources=exclude_sources
-                    )
-                except TypeError:
-                    try:
-                        handled = await p.on_track_import_request(artist, title, destination=destination)
-                    except TypeError:
-                        handled = await p.on_track_import_request(artist, title)
+                method = p.on_track_import_request
+                params = inspect.signature(method).parameters
+                accepts_kwargs = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
+                call_kwargs: Dict[str, Any] = {}
+                if accepts_kwargs or "destination" in params:
+                    call_kwargs["destination"] = destination
+                if accepts_kwargs or "force_replace" in params:
+                    call_kwargs["force_replace"] = force_replace
+                if accepts_kwargs or "exclude_sources" in params:
+                    call_kwargs["exclude_sources"] = exclude_sources
+
+                handled = await method(artist, title, **call_kwargs)
 
                 if handled:
                     return True
@@ -364,7 +400,7 @@ class PluginManager:
                 print(f"[PluginManager] Ошибка в search_candidates плагина {p.name}: {e}")
             return []
 
-        tasks = [_query_plugin(p) for p in self._plugins]
+        tasks = [_query_plugin(p) for p in self.iter_enabled_plugins()]
         gathered = await asyncio.gather(*tasks, return_exceptions=True)
 
         all_candidates = []
@@ -420,9 +456,9 @@ class PluginManager:
         target_plugin = candidate.get("plugin_name", "")
         target_source = candidate.get("source", "").lower()
 
-        for p in self._plugins:
-            # Находим нужный плагин по имени или source
-            if p.name == target_plugin or (target_source and target_source in p.name.lower()):
+        for p in self.iter_enabled_plugins():
+            # Находим нужный плагин по точному имени или источнику
+            if _match_plugin(p, target_plugin, target_source):
                 try:
                     return await p.download_candidate(
                         candidate,
@@ -443,8 +479,8 @@ class PluginManager:
         target_plugin = candidate.get("plugin_name", "")
         target_source = candidate.get("source", "").lower()
 
-        for p in self._plugins:
-            if p.name == target_plugin or (target_source and target_source in p.name.lower()):
+        for p in self.iter_enabled_plugins():
+            if _match_plugin(p, target_plugin, target_source):
                 try:
                     if hasattr(p, "get_candidate_preview_url"):
                         res = await p.get_candidate_preview_url(candidate)
@@ -458,8 +494,8 @@ class PluginManager:
         return candidate.get("preview_url") or candidate.get("dl_url")
 
     async def notify_reaction(self, track_id: int, is_like: bool, is_dislike: bool) -> None:
-        """Оповещает плагины о реакции пользователя."""
-        for p in self._plugins:
+        """Оповещает активные плагины о реакции пользователя."""
+        for p in self.iter_enabled_plugins():
             try:
                 await p.on_user_reaction(track_id, is_like, is_dislike)
             except Exception as e:
@@ -467,10 +503,10 @@ class PluginManager:
 
     async def get_track_cover(self, track: Any) -> Tuple[Optional[bytes], Optional[str]]:
         """
-        Опрашивает плагины для получения обложки трека.
+        Опрашивает активные плагины для получения обложки трека.
         Первый плагин, вернувший (data, mime), выигрывает.
         """
-        for p in self._plugins:
+        for p in self.iter_enabled_plugins():
             try:
                 if hasattr(p, "get_cover_for_track"):
                     data, mime = await p.get_cover_for_track(track)
@@ -482,10 +518,10 @@ class PluginManager:
 
     async def get_track_lyrics(self, track: Any) -> Tuple[bool, List[dict], str]:
         """
-        Опрашивает плагины для получения текста песни (синхронизированного караоке или обычного).
+        Опрашивает активные плагины для получения текста песни (синхронизированного караоке или обычного).
         Первый плагин, вернувший непустой текст, выигрывает.
         """
-        for p in self._plugins:
+        for p in self.iter_enabled_plugins():
             try:
                 if hasattr(p, "get_lyrics_for_track"):
                     is_synced, lines, raw = await p.get_lyrics_for_track(track)
@@ -495,9 +531,10 @@ class PluginManager:
                 print(f"[PluginManager] Ошибка в get_lyrics_for_track плагина {p.name}: {e}")
         return False, [], ""
 
-    def get_plugin(self, name: str) -> Optional[BasePlugin]:
+    def get_plugin(self, name: str, include_disabled: bool = False) -> Optional[BasePlugin]:
         """Возвращает экземпляр зарегистрированного плагина по его имени."""
-        for p in self._plugins:
+        pool = self._plugins if include_disabled else self.iter_enabled_plugins()
+        for p in pool:
             if p.name.lower() == name.lower():
                 return p
         return None
@@ -538,8 +575,8 @@ class PluginManager:
         if any(kw in target_source for kw in ("p2p", "torrent", "peer")):
             return False
 
-        for p in self._plugins:
-            if p.name == target_plugin or (target_source and target_source in p.name.lower()):
+        for p in self.iter_enabled_plugins():
+            if _match_plugin(p, target_plugin, target_source):
                 if hasattr(p, "can_preview_candidate"):
                     try:
                         return p.can_preview_candidate(candidate)
@@ -554,8 +591,8 @@ class PluginManager:
         target_plugin = candidate.get("plugin_name", "")
         target_source = candidate.get("source", "").lower()
 
-        for p in self._plugins:
-            if p.name == target_plugin or (target_source and target_source in p.name.lower()):
+        for p in self.iter_enabled_plugins():
+            if _match_plugin(p, target_plugin, target_source):
                 if hasattr(p, "get_preview_headers"):
                     try:
                         return p.get_preview_headers(candidate)
@@ -571,8 +608,8 @@ class PluginManager:
         target_plugin = candidate.get("plugin_name", "")
         target_source = candidate.get("source", "").lower()
 
-        for p in self._plugins:
-            if p.name == target_plugin or (target_source and target_source in p.name.lower()):
+        for p in self.iter_enabled_plugins():
+            if _match_plugin(p, target_plugin, target_source):
                 if hasattr(p, "get_preview_stream"):
                     try:
                         stream = await p.get_preview_stream(candidate, range_header=range_header)
@@ -609,6 +646,15 @@ class PluginManager:
                 except Exception as e:
                     print(f"[PluginManager] Ошибка в clear_cover_cache плагина {p.name}: {e}")
         return cleared
+
+    def clear_lyrics_cache(self, track_id: int) -> None:
+        """Сбрасывает негативный кэш текстов песен в плагинах (при ручном обновлении)."""
+        for p in self._plugins:
+            if p.enabled and hasattr(p, "clear_lyrics_cache"):
+                try:
+                    p.clear_lyrics_cache(track_id)
+                except Exception as e:
+                    print(f"[PluginManager] Ошибка в clear_lyrics_cache плагина {p.name}: {e}")
 
 
 # Глобальный синглтон менеджера плагинов
