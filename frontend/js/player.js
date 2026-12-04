@@ -179,6 +179,7 @@ export function initPlayer() {
 
   let lastTimeUpdateSave = 0;
   audio.addEventListener('timeupdate', () => {
+    if (state.selectedRemoteDevice) return;
     updateState('currentTime', audio.currentTime);
     updateTimelineUI();
     const now = Date.now();
@@ -189,12 +190,17 @@ export function initPlayer() {
   });
 
   audio.addEventListener('loadedmetadata', () => {
+    if (state.selectedRemoteDevice) return;
     updateState('duration', audio.duration);
     updateTimelineUI();
     savePlaybackSession(false);
   });
 
   audio.addEventListener('play', () => {
+    if (state.selectedRemoteDevice) {
+      if (!audio.paused) audio.pause();
+      return;
+    }
     ensureAudioGraph();
     updateState('isPlaying', true);
     updatePlayButtonsUI(true);
@@ -203,11 +209,13 @@ export function initPlayer() {
   });
 
   audio.addEventListener('playing', () => {
+    if (state.selectedRemoteDevice) return;
     playbackRetryCount = 0;
     isRetryingPlayback = false;
   });
 
   audio.addEventListener('pause', () => {
+    if (state.selectedRemoteDevice) return;
     updateState('isPlaying', false);
     updatePlayButtonsUI(false);
     savePlaybackSession(true);
@@ -216,16 +224,25 @@ export function initPlayer() {
   });
 
   audio.addEventListener('seeked', () => {
+    if (state.selectedRemoteDevice) return;
     updateTimelineUI();
     savePlaybackSession(true);
   });
 
-  window.addEventListener('beforeunload', () => savePlaybackSession(true));
-  window.addEventListener('pagehide', () => savePlaybackSession(true));
+  window.addEventListener('beforeunload', () => {
+    if (!state.selectedRemoteDevice) savePlaybackSession(true);
+  });
+  window.addEventListener('pagehide', () => {
+    if (!state.selectedRemoteDevice) savePlaybackSession(true);
+  });
 
-  audio.addEventListener('ended', onTrackEnded);
+  audio.addEventListener('ended', () => {
+    if (state.selectedRemoteDevice) return;
+    onTrackEnded();
+  });
 
   audio.addEventListener('error', async (e) => {
+    if (state.selectedRemoteDevice) return;
     const err = audio.error;
     const current = state.currentTrack;
     console.warn('[Player] Ошибка воспроизведения медиаресурса:', err, current);
@@ -375,7 +392,36 @@ export function initPlayer() {
       if (typeof state.isPlaying === 'boolean') {
         updatePlayButtonsUI(state.isPlaying);
       }
+      updateVolumeControlsUI(state.volume, Boolean(state.isMuted));
+      updateShuffleControlsUI(Boolean(state.isShuffle));
+      updateRepeatControlsUI(state.repeatMode || 'off');
       updateTimelineUI();
+    });
+
+    window.addEventListener('remote:progress-tick', () => {
+      updateTimelineUI();
+    });
+
+    window.addEventListener('remote:handoff-to-local', (e) => {
+      const dev = e.detail?.device || null;
+      const handoffQueue = e.detail?.handoffQueue || null;
+      restoreLocalPlaybackPreferences();
+      if (dev && dev.current_track && (!audio || audio.paused)) {
+        const track = dev.current_track;
+        const queue = Array.isArray(handoffQueue?.queue) && handoffQueue.queue.length > 0
+          ? handoffQueue.queue
+          : [track];
+        const qIndex = typeof handoffQueue?.queueIndex === 'number' && handoffQueue.queueIndex >= 0
+          ? handoffQueue.queueIndex
+          : 0;
+        const posSec = Math.max(0, (dev.position_ms || 0) / 1000.0);
+        updateState('queue', queue);
+        updateState('queueIndex', qIndex);
+        playTrack(track, null, Boolean(dev.is_flow), false, posSec, true);
+      } else {
+        updatePlayButtonsUI(Boolean(audio && !audio.paused));
+        updateTimelineUI();
+      }
     });
 
     window.addEventListener('remote:execute-command', (e) => {
@@ -713,7 +759,7 @@ export function playTrack(track, queueList = null, isStream = false, autoPlay = 
       const idx = effectiveQueue.findIndex(t => t.id === track.id);
       updateState('queueIndex', idx >= 0 ? idx : 0);
     }
-  } else if (isStream) {
+  } else if (isStream && !isNavigatingBack) {
     // В режиме Потока изолируем очередь от основной медиатеки!
     const q = (state.isStreamActive && Array.isArray(state.queue)) ? state.queue : [];
     if (q.length === 0 || q[q.length - 1].id !== track.id) {
@@ -1018,6 +1064,9 @@ export function seekTime(seconds) {
   updateState('currentTime', target);
   updateTimelineUI();
   if (state.selectedRemoteDevice) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('remote:local-seek', { detail: { seconds: target } }));
+    }
     emitRemoteCommand(state.selectedRemoteDevice.id, 'SEEK', {
       position_seconds: target,
       position_ms: Math.round(target * 1000)
@@ -1031,55 +1080,100 @@ export function seekTime(seconds) {
   }
 }
 
+function updateVolumeControlsUI(volume, isMuted) {
+  const v = Math.max(0, Math.min(1, Number(volume) || 0));
+  const width = isMuted ? '0%' : `${v * 100}%`;
+  const fill = document.getElementById('volumeFill');
+  if (fill) fill.style.width = width;
+  const expFill = document.getElementById('expandedVolumeFill');
+  if (expFill) expFill.style.width = width;
+  const mutedIcon = isMuted || v === 0;
+  const btnVol = document.getElementById('btnVolumeIcon');
+  if (btnVol) btnVol.innerHTML = mutedIcon ? icon('volumeMute', { size: 18 }) : icon('volume', { size: 18 });
+  const btnExpVol = document.getElementById('btnExpandedVolumeIcon');
+  if (btnExpVol) btnExpVol.innerHTML = mutedIcon ? icon('volumeMute', { size: 18 }) : icon('volume', { size: 18 });
+}
+
+function updateShuffleControlsUI(isShuffle) {
+  const btn = document.getElementById('btnShuffle');
+  if (btn) btn.classList.toggle('active', Boolean(isShuffle));
+  const expBtn = document.getElementById('btnExpandedShuffle');
+  if (expBtn) expBtn.classList.toggle('active', Boolean(isShuffle));
+}
+
+function updateRepeatControlsUI(mode) {
+  const valid = ['off', 'all', 'one'].includes(mode) ? mode : 'off';
+  const btn = document.getElementById('btnRepeat');
+  if (btn) {
+    btn.classList.toggle('active', valid !== 'off');
+    btn.innerHTML = valid === 'one' ? icon('repeatOne', { size: 17 }) : icon('repeat', { size: 17 });
+  }
+  const expBtn = document.getElementById('btnExpandedRepeat');
+  if (expBtn) {
+    expBtn.classList.toggle('active', valid !== 'off');
+    expBtn.innerHTML = valid === 'one' ? icon('repeatOne', { size: 20 }) : icon('repeat', { size: 20 });
+  }
+}
+
+function applyLocalAudioGain(volume, isMuted) {
+  if (masterGainNode && audioCtx) {
+    if (audio) audio.volume = 1.0;
+    try {
+      masterGainNode.gain.setTargetAtTime(isMuted ? 0 : volume, audioCtx.currentTime, 0.02);
+    } catch (e) {
+      masterGainNode.gain.value = isMuted ? 0 : volume;
+    }
+  } else if (audio) {
+    audio.volume = volume;
+  }
+  if (audio) {
+    audio.muted = Boolean(isMuted);
+  }
+}
+
+function restoreLocalPlaybackPreferences() {
+  const rawVol = parseFloat(localStorage.getItem('sentinel_volume'));
+  const savedVol = !isNaN(rawVol) ? Math.max(0, Math.min(1, rawVol)) : 0.8;
+  const savedMuted = localStorage.getItem('sentinel_muted') === 'true';
+  const rawRepeat = localStorage.getItem('sentinel_repeat_mode') || 'off';
+  const savedRepeat = ['off', 'all', 'one'].includes(rawRepeat) ? rawRepeat : 'off';
+
+  updateState('volume', savedVol);
+  updateState('isMuted', savedMuted);
+  updateState('repeatMode', savedRepeat);
+  applyLocalAudioGain(savedVol, savedMuted);
+  updateVolumeControlsUI(savedVol, savedMuted);
+  updateRepeatControlsUI(savedRepeat);
+}
+
 export function setVolume(val) {
   const v = Math.max(0, Math.min(1, val));
   updateState('volume', v);
-  try {
-    localStorage.setItem('sentinel_volume', v.toString());
-  } catch (_) {}
-  const fill = document.getElementById('volumeFill');
-  if (fill) fill.style.width = `${v * 100}%`;
-  const expFill = document.getElementById('expandedVolumeFill');
-  if (expFill) expFill.style.width = `${v * 100}%`;
+  updateVolumeControlsUI(v, Boolean(state.isMuted));
   if (state.selectedRemoteDevice) {
     emitRemoteCommand(state.selectedRemoteDevice.id, 'SET_VOLUME', { volume: v });
     return;
   }
+  try {
+    localStorage.setItem('sentinel_volume', v.toString());
+  } catch (_) {}
   ensureAudioGraph();
-  if (masterGainNode && audioCtx) {
-    if (audio) audio.volume = 1.0;
-    try {
-      masterGainNode.gain.setTargetAtTime(state.isMuted ? 0 : v, audioCtx.currentTime, 0.02);
-    } catch (e) {
-      masterGainNode.gain.value = state.isMuted ? 0 : v;
-    }
-  } else if (audio) {
-    audio.volume = v;
-  }
+  applyLocalAudioGain(v, Boolean(state.isMuted));
 }
 
 export function toggleMute() {
   const nextMuted = !state.isMuted;
   updateState('isMuted', nextMuted);
+  updateVolumeControlsUI(state.volume, nextMuted);
+  if (state.selectedRemoteDevice) {
+    emitRemoteCommand(state.selectedRemoteDevice.id, 'MUTE', { muted: nextMuted, is_muted: nextMuted });
+    return;
+  }
   try {
     localStorage.setItem('sentinel_muted', nextMuted ? 'true' : 'false');
   } catch (_) {}
   ensureAudioGraph();
-  if (masterGainNode && audioCtx) {
-    if (audio) audio.volume = 1.0;
-    try {
-      masterGainNode.gain.setTargetAtTime(nextMuted ? 0 : state.volume, audioCtx.currentTime, 0.02);
-    } catch (e) {
-      masterGainNode.gain.value = nextMuted ? 0 : state.volume;
-    }
-  }
-  if (audio) {
-    audio.muted = nextMuted;
-  }
-  const fill = document.getElementById('volumeFill');
-  if (fill) fill.style.width = nextMuted ? '0%' : `${state.volume * 100}%`;
-  const expFill = document.getElementById('expandedVolumeFill');
-  if (expFill) expFill.style.width = nextMuted ? '0%' : `${state.volume * 100}%`;
+  applyLocalAudioGain(state.volume, nextMuted);
 }
 
 export async function setShuffle(enabled) {
@@ -1092,15 +1186,13 @@ export async function toggleShuffle() {
   if (state.selectedRemoteDevice) {
     const next = !state.isShuffle;
     updateState('isShuffle', next);
-    const btn = document.getElementById('btnShuffle');
-    if (btn) btn.classList.toggle('active', next);
+    updateShuffleControlsUI(next);
     emitRemoteCommand(state.selectedRemoteDevice.id, 'SHUFFLE', { is_shuffle: next });
     return;
   }
   const next = !state.isShuffle;
   updateState('isShuffle', next);
-  const btn = document.getElementById('btnShuffle');
-  if (btn) btn.classList.toggle('active', next);
+  updateShuffleControlsUI(next);
   savePlaybackSession(true);
 
   if (next) {
@@ -1160,18 +1252,14 @@ export async function playShuffleTracks(mood = null) {
 export function setRepeatMode(mode) {
   const valid = ['off', 'all', 'one'].includes(mode) ? mode : 'off';
   updateState('repeatMode', valid);
-  try {
-    localStorage.setItem('sentinel_repeat_mode', valid);
-  } catch (_) {}
-  const btn = document.getElementById('btnRepeat');
-  if (btn) {
-    btn.classList.toggle('active', valid !== 'off');
-    btn.innerHTML = valid === 'one' ? icon('repeatOne', { size: 17 }) : icon('repeat', { size: 17 });
-  }
+  updateRepeatControlsUI(valid);
   if (state.selectedRemoteDevice) {
     emitRemoteCommand(state.selectedRemoteDevice.id, 'REPEAT', { repeat_mode: valid, mode: valid });
     return;
   }
+  try {
+    localStorage.setItem('sentinel_repeat_mode', valid);
+  } catch (_) {}
   savePlaybackSession(true);
 }
 
@@ -1311,10 +1399,20 @@ function setupMediaSession(track) {
 /**
  * Добавление трека в конец очереди воспроизведения.
  */
+function syncRemoteQueueIfNeeded() {
+  if (!state.selectedRemoteDevice) return;
+  const currentQueue = Array.isArray(state.queue) ? state.queue : [];
+  const curIdx = typeof state.queueIndex === 'number' && state.queueIndex >= 0 ? state.queueIndex : 0;
+  emitRemoteCommand(state.selectedRemoteDevice.id, 'SET_QUEUE', {
+    queue: currentQueue.slice(Math.max(0, curIdx - 10), curIdx + 40),
+    track_id: state.currentTrack?.id || 0
+  });
+}
+
 export function addToQueue(track) {
   if (!track) return;
 
-  if (!state.currentTrack || !audio || !audio.src) {
+  if (!state.currentTrack || (!state.selectedRemoteDevice && (!audio || !audio.src))) {
     playTrack(track, [track], false);
     window.dispatchEvent(new CustomEvent('app:toast', { detail: `Воспроизведение «${track.title}»` }));
     return;
@@ -1323,6 +1421,7 @@ export function addToQueue(track) {
   const currentQueue = Array.isArray(state.queue) ? [...state.queue] : [];
   currentQueue.push(track);
   updateState('queue', currentQueue);
+  syncRemoteQueueIfNeeded();
   window.dispatchEvent(new CustomEvent('queue:updated'));
   window.dispatchEvent(new CustomEvent('app:toast', { detail: `«${track.title}» добавлен в очередь` }));
 }
@@ -1333,7 +1432,7 @@ export function addToQueue(track) {
 export function playNextInQueue(track) {
   if (!track) return;
 
-  if (!state.currentTrack || !audio || !audio.src) {
+  if (!state.currentTrack || (!state.selectedRemoteDevice && (!audio || !audio.src))) {
     playTrack(track, [track], false);
     window.dispatchEvent(new CustomEvent('app:toast', { detail: `Воспроизведение «${track.title}»` }));
     return;
@@ -1343,6 +1442,7 @@ export function playNextInQueue(track) {
   const insertIndex = Math.max(0, state.queueIndex + 1);
   currentQueue.splice(insertIndex, 0, track);
   updateState('queue', currentQueue);
+  syncRemoteQueueIfNeeded();
   window.dispatchEvent(new CustomEvent('queue:updated'));
   window.dispatchEvent(new CustomEvent('app:toast', { detail: `«${track.title}» будет воспроизведен следующим` }));
 }
@@ -1356,6 +1456,7 @@ export function removeFromQueue(relativeUpcomingIndex) {
   if (absoluteIndex >= 0 && absoluteIndex < currentQueue.length) {
     const removed = currentQueue.splice(absoluteIndex, 1)[0];
     updateState('queue', currentQueue);
+    syncRemoteQueueIfNeeded();
     window.dispatchEvent(new CustomEvent('queue:updated'));
     if (removed) {
       window.dispatchEvent(new CustomEvent('app:toast', { detail: `Удалено из очереди: «${removed.title}»` }));
@@ -1370,6 +1471,7 @@ export function clearUpcomingQueue() {
   if (!state.queue || state.queue.length === 0) return;
   const kept = state.queue.slice(0, state.queueIndex + 1);
   updateState('queue', kept);
+  syncRemoteQueueIfNeeded();
   window.dispatchEvent(new CustomEvent('queue:updated'));
   window.dispatchEvent(new CustomEvent('app:toast', { detail: 'Очередь следующих треков очищена' }));
 }

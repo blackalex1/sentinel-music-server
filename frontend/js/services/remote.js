@@ -18,6 +18,100 @@ let lastProgressBroadcast = 0;
 let isConnected = false;
 let isConnecting = false;
 let isApplyingRemoteState = false;
+let remoteProgressTimer = null;
+let remoteProgressAnchorMs = 0;
+let remoteProgressBaseSec = 0;
+
+function stopRemoteProgressTicker() {
+  if (remoteProgressTimer) {
+    clearInterval(remoteProgressTimer);
+    remoteProgressTimer = null;
+  }
+}
+
+function resetRemoteProgressAnchor(seconds) {
+  remoteProgressAnchorMs = Date.now();
+  remoteProgressBaseSec = Math.max(0, Number(seconds) || 0);
+}
+
+function startRemoteProgressTicker() {
+  if (remoteProgressTimer) return;
+  remoteProgressTimer = setInterval(() => {
+    if (!state.selectedRemoteDevice || !state.isPlaying) {
+      stopRemoteProgressTicker();
+      return;
+    }
+    const elapsedSec = Math.max(0, (Date.now() - remoteProgressAnchorMs) / 1000.0);
+    let nextPos = remoteProgressBaseSec + elapsedSec;
+    if (state.duration > 0) {
+      nextPos = Math.min(state.duration, nextPos);
+    }
+    updateState('currentTime', nextPos);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('remote:progress-tick'));
+    }
+  }, 250);
+}
+
+function getFreshDeviceSnapshot(device) {
+  if (!device || !device.id) return device;
+  const fresh = (state.availableDevices || []).find(d => d.id === device.id);
+  return fresh ? { ...device, ...fresh } : device;
+}
+
+/**
+ * Нормализует очередь удалённого устройства: поддерживает как полную очередь с current_track
+ * (формат Яндекс.Станции), так и список только предстоящих треков (формат Web/Android).
+ */
+export function resolveDeviceQueue(curTrack, rawQueue, rawQueueIndex = null) {
+  const list = Array.isArray(rawQueue) ? rawQueue.filter(Boolean) : [];
+  if (!curTrack) {
+    return { queue: list, queueIndex: list.length > 0 ? 0 : -1 };
+  }
+  if (
+    typeof rawQueueIndex === 'number' &&
+    rawQueueIndex >= 0 &&
+    rawQueueIndex < list.length &&
+    list[rawQueueIndex]?.id === curTrack.id
+  ) {
+    return { queue: list, queueIndex: rawQueueIndex };
+  }
+  const existingIdx = list.findIndex(t => t.id === curTrack.id);
+  if (existingIdx >= 0) {
+    return { queue: list, queueIndex: existingIdx };
+  }
+  const upcoming = list.filter(t => t.id !== curTrack.id);
+  return { queue: [curTrack, ...upcoming], queueIndex: 0 };
+}
+
+function buildTransferPayloadQueue(curTrack, queue, queueIndex) {
+  const list = Array.isArray(queue) ? queue.filter(Boolean) : [];
+  if (!curTrack) return { queue: [], queue_index: 0 };
+
+  let idx = typeof queueIndex === 'number' && queueIndex >= 0 && queueIndex < list.length && list[queueIndex]?.id === curTrack.id
+    ? queueIndex
+    : list.findIndex(t => t.id === curTrack.id);
+
+  if (idx < 0) {
+    const merged = [curTrack, ...list.filter(t => t.id !== curTrack.id)].slice(0, 50);
+    return { queue: merged, queue_index: 0 };
+  }
+
+  const start = Math.max(0, idx - 10);
+  const sliced = list.slice(start, idx + 40);
+  return { queue: sliced, queue_index: idx - start };
+}
+
+function getQueueSignature(queue, queueIndex) {
+  if (!Array.isArray(queue) || queue.length === 0) return `empty:${queueIndex}`;
+  return `${queueIndex}:${queue.map(t => (t && t.id != null ? t.id : '')).join(',')}`;
+}
+
+function normalizeRemoteVolume(rawVol) {
+  if (typeof rawVol !== 'number' || isNaN(rawVol)) return null;
+  const normalized = rawVol > 1 ? rawVol / 100.0 : rawVol;
+  return Math.max(0, Math.min(1, normalized));
+}
 
 /**
  * Получает или генерирует уникальный persistent ID текущего устройства.
@@ -131,54 +225,104 @@ export async function refreshDevicesHttp() {
 }
 
 /**
- * Переключает активное целевое устройство для воспроизведения.
+ * Переключает активное целевое устройство для воспроизведения (матрица Handoff).
  * @param {Object|null} device - объект устройства из availableDevices или null для возврата на этот компьютер
  */
 export function selectPlaybackDevice(device) {
-  const audio = document.getElementById('audioElement');
+  const audio = typeof document !== 'undefined' ? document.getElementById('audioElement') : null;
   const previousRemote = state.selectedRemoteDevice;
 
   if (!device) {
-    // Возврат на локальный компьютер
+    const prevSnapshot = previousRemote ? getFreshDeviceSnapshot(previousRemote) : null;
+    const handoffQueue = prevSnapshot && prevSnapshot.current_track
+      ? resolveDeviceQueue(prevSnapshot.current_track, prevSnapshot.queue, prevSnapshot.queue_index)
+      : null;
     if (previousRemote) {
       sendRemoteCommand(previousRemote.id, 'PAUSE');
     }
+    stopRemoteProgressTicker();
     updateState('selectedRemoteDevice', null);
     updateDeviceIndicatorsUI();
     window.dispatchEvent(new CustomEvent('sentinel:device-selected', { detail: null }));
+    window.dispatchEvent(new CustomEvent('remote:handoff-to-local', {
+      detail: { device: prevSnapshot, handoffQueue }
+    }));
     window.dispatchEvent(new CustomEvent('app:toast', { detail: '💻 Воспроизведение на этом компьютере' }));
     return;
   }
 
-  // Переключение на удаленное устройство (колонку или телефон)
-  const isLocalPlaying = audio && !audio.paused;
+  const targetDevice = getFreshDeviceSnapshot(device);
+  const isAlreadySelected = Boolean(previousRemote && previousRemote.id === targetDevice.id);
+  const isLocalPlaying = Boolean(!previousRemote && audio && !audio.paused && state.currentTrack);
   const curTrack = state.currentTrack;
-  const curPos = (audio && audio.currentTime > 0) ? audio.currentTime : (state.currentTime || 0);
+  const curPos = (audio && !isNaN(audio.currentTime) && audio.currentTime > 0) ? audio.currentTime : (state.currentTime || 0);
   const curQueue = Array.isArray(state.queue) ? state.queue : [];
+  const curQueueIdx = typeof state.queueIndex === 'number' ? state.queueIndex : -1;
 
-  // Останавливаем локальное воспроизведение на ПК
-  if (audio) {
-    if (!audio.paused) audio.pause();
-    try { audio.currentTime = 0; } catch (_) {}
+  if (previousRemote && previousRemote.id !== targetDevice.id && previousRemote.is_playing) {
+    sendRemoteCommand(previousRemote.id, 'PAUSE');
   }
 
-  updateState('selectedRemoteDevice', device);
-  updateDeviceIndicatorsUI();
-  window.dispatchEvent(new CustomEvent('sentinel:device-selected', { detail: device }));
-  window.dispatchEvent(new CustomEvent('app:toast', { detail: `🎧 Воспроизведение переключено на: ${device.name}` }));
+  // Переключаем selectedRemoteDevice до паузы локального <audio>,
+  // чтобы асинхронное событие pause не перезаписало состояние нового устройства
+  updateState('selectedRemoteDevice', targetDevice);
+  if (audio && !audio.paused) {
+    audio.pause();
+  }
 
-  // Если на ПК уже играл трек — передаем сессию на целевое устройство (TRANSFER_PLAYBACK)
-  if (curTrack) {
-    sendRemoteCommand(device.id, 'TRANSFER_PLAYBACK', {
+  updateDeviceIndicatorsUI();
+  window.dispatchEvent(new CustomEvent('sentinel:device-selected', { detail: targetDevice }));
+  window.dispatchEvent(new CustomEvent('app:toast', {
+    detail: isLocalPlaying && curTrack
+      ? `🎧 Воспроизведение переключено на: ${targetDevice.name}`
+      : `🎧 Подключено устройство: ${targetDevice.name}`
+  }));
+
+  if (isLocalPlaying && curTrack) {
+    // Приоритет 1: На ПК реально играет музыка -> переносим трек, позицию и очередь с автозапуском
+    const { queue: transferQueue, queue_index: transferIndex } = buildTransferPayloadQueue(curTrack, curQueue, curQueueIdx);
+    const updatedTarget = {
+      ...targetDevice,
+      current_track: curTrack,
+      position_ms: Math.round(curPos * 1000),
+      is_playing: true,
+      queue: transferQueue,
+      queue_index: transferIndex
+    };
+    updateState('selectedRemoteDevice', updatedTarget);
+    resetRemoteProgressAnchor(curPos);
+    updateState('isPlaying', true);
+    startRemoteProgressTicker();
+
+    sendRemoteCommand(targetDevice.id, 'TRANSFER_PLAYBACK', {
       track: curTrack,
-      queue: curQueue.slice(0, 50),
+      queue: transferQueue,
+      queue_index: transferIndex,
       position_seconds: curPos,
       position_ms: Math.round(curPos * 1000),
-      auto_play: isLocalPlaying
+      auto_play: true,
+      is_shuffle: Boolean(state.isShuffle),
+      repeat_mode: state.repeatMode || 'off'
     });
-  } else if (device.current_track) {
-    // Если на самом удаленном устройстве уже играет музыка — подтягиваем её в UI
-    syncRemoteStateToPlayerUI(device);
+  } else if (targetDevice.current_track) {
+    // Приоритет 2: На ПК пауза/пусто, а на колонке уже есть трек -> подхватываем его в UI без перезаписи колонки
+    syncRemoteStateToPlayerUI(targetDevice);
+  } else if (curTrack && !isAlreadySelected) {
+    // Приоритет 3: На обоих устройствах пауза и колонка пуста -> подготавливаем трек без автозапуска
+    const { queue: transferQueue, queue_index: transferIndex } = buildTransferPayloadQueue(curTrack, curQueue, curQueueIdx);
+    stopRemoteProgressTicker();
+    sendRemoteCommand(targetDevice.id, 'TRANSFER_PLAYBACK', {
+      track: curTrack,
+      queue: transferQueue,
+      queue_index: transferIndex,
+      position_seconds: curPos,
+      position_ms: Math.round(curPos * 1000),
+      auto_play: false,
+      is_shuffle: Boolean(state.isShuffle),
+      repeat_mode: state.repeatMode || 'off'
+    });
+  } else {
+    stopRemoteProgressTicker();
   }
 }
 
@@ -188,25 +332,65 @@ export function selectPlaybackDevice(device) {
 export function syncRemoteStateToPlayerUI(dev) {
   if (!dev) return;
 
-  if (dev.current_track) {
-    if (state.currentTrack && state.currentTrack.id !== dev.current_track.id) {
+  const prevTrack = state.currentTrack;
+  const nextTrack = dev.current_track || null;
+  const trackChanged = Boolean(nextTrack && (!prevTrack || prevTrack.id !== nextTrack.id));
+  const reactionChanged = Boolean(
+    nextTrack &&
+    prevTrack &&
+    prevTrack.id === nextTrack.id &&
+    (Boolean(prevTrack.is_liked) !== Boolean(nextTrack.is_liked) ||
+      Boolean(prevTrack.is_disliked) !== Boolean(nextTrack.is_disliked))
+  );
+
+  if (nextTrack) {
+    if (trackChanged && prevTrack && !prevTrack.is_preview && !prevTrack.is_candidate) {
       const currentHist = Array.isArray(state.history) ? state.history : [];
-      if (currentHist.length === 0 || currentHist[0].id !== state.currentTrack.id) {
-        if (!state.currentTrack.is_preview && !state.currentTrack.is_candidate) {
-          updateState('history', [state.currentTrack, ...currentHist].slice(0, 50));
-        }
+      if (currentHist.length === 0 || currentHist[0].id !== prevTrack.id) {
+        updateState('history', [prevTrack, ...currentHist].slice(0, 50));
       }
     }
-    updateState('currentTrack', dev.current_track);
+    updateState('currentTrack', nextTrack);
   }
+
+  let queueChanged = false;
+  if (nextTrack && Array.isArray(dev.queue)) {
+    const resolved = resolveDeviceQueue(nextTrack, dev.queue, dev.queue_index);
+    const prevSig = getQueueSignature(state.queue, state.queueIndex);
+    const nextSig = getQueueSignature(resolved.queue, resolved.queueIndex);
+    if (prevSig !== nextSig) {
+      updateState('queue', resolved.queue);
+      updateState('queueIndex', resolved.queueIndex);
+      queueChanged = true;
+    }
+  }
+
+  if (typeof dev.is_flow === 'boolean') {
+    updateState('isStreamActive', dev.is_flow);
+  }
+
+  if (typeof dev.duration_ms === 'number' && dev.duration_ms > 0) {
+    updateState('duration', dev.duration_ms / 1000.0);
+  } else if (nextTrack && typeof nextTrack.duration === 'number' && nextTrack.duration > 0) {
+    updateState('duration', nextTrack.duration);
+  }
+
+  if (typeof dev.position_ms === 'number') {
+    const posSec = Math.max(0, dev.position_ms / 1000.0);
+    resetRemoteProgressAnchor(posSec);
+    updateState('currentTime', posSec);
+  }
+
   if (typeof dev.is_playing === 'boolean') {
     updateState('isPlaying', dev.is_playing);
   }
-  if (typeof dev.position_ms === 'number') {
-    updateState('currentTime', dev.position_ms / 1000.0);
+
+  const normalizedVol = normalizeRemoteVolume(dev.volume);
+  if (normalizedVol !== null) {
+    updateState('volume', normalizedVol);
   }
-  if (typeof dev.duration_ms === 'number' && dev.duration_ms > 0) {
-    updateState('duration', dev.duration_ms / 1000.0);
+  if (typeof dev.is_muted === 'boolean') {
+    updateState('isMuted', dev.is_muted);
   }
 
   if (typeof dev.is_shuffle === 'boolean') {
@@ -214,16 +398,36 @@ export function syncRemoteStateToPlayerUI(dev) {
     const btnShuffle = document.getElementById('btnShuffle');
     if (btnShuffle) btnShuffle.classList.toggle('active', dev.is_shuffle);
   }
-  if (dev.repeat_mode) {
+  if (dev.repeat_mode && ['off', 'all', 'one'].includes(dev.repeat_mode)) {
     updateState('repeatMode', dev.repeat_mode);
     const btnRepeat = document.getElementById('btnRepeat');
     if (btnRepeat) btnRepeat.classList.toggle('active', dev.repeat_mode !== 'off');
   }
 
-  // Обновляем плашку и индикаторы и уведомляем слой плеера
+  if (state.selectedRemoteDevice && state.isPlaying) {
+    startRemoteProgressTicker();
+  } else {
+    stopRemoteProgressTicker();
+  }
+
+  // Обновляем плашку и индикаторы и уведомляем слой плеера и караоке
   updateDeviceIndicatorsUI();
+  if (trackChanged && nextTrack) {
+    window.dispatchEvent(new CustomEvent('track:changed', { detail: nextTrack }));
+  } else if (reactionChanged && nextTrack) {
+    window.dispatchEvent(new CustomEvent('player:reaction-sync', {
+      detail: {
+        trackId: nextTrack.id,
+        isLiked: Boolean(nextTrack.is_liked),
+        isDisliked: Boolean(nextTrack.is_disliked)
+      }
+    }));
+  }
+  if (queueChanged) {
+    window.dispatchEvent(new CustomEvent('queue:updated'));
+  }
   window.dispatchEvent(new CustomEvent('remote:state-synced', {
-    detail: { device: dev, trackChanged: Boolean(dev.current_track) }
+    detail: { device: dev, trackChanged, queueChanged }
   }));
 }
 
@@ -386,15 +590,24 @@ function handleIncomingMessage(msg) {
       if (state.selectedRemoteDevice) {
         const stillOnline = filtered.find(d => d.id === state.selectedRemoteDevice.id);
         if (!stillOnline) {
-          const devName = state.selectedRemoteDevice.name;
+          const prevDev = state.selectedRemoteDevice;
+          const devName = prevDev.name;
+          const handoffQueue = prevDev.current_track
+            ? resolveDeviceQueue(prevDev.current_track, prevDev.queue, prevDev.queue_index)
+            : null;
+          stopRemoteProgressTicker();
           updateState('selectedRemoteDevice', null);
           updateDeviceIndicatorsUI();
           window.dispatchEvent(new CustomEvent('sentinel:device-selected', { detail: null }));
+          window.dispatchEvent(new CustomEvent('remote:handoff-to-local', {
+            detail: { device: prevDev, handoffQueue }
+          }));
           window.dispatchEvent(new CustomEvent('app:toast', {
             detail: `⚠️ Устройство «${devName}» отключилось. Воспроизведение переключено на этот компьютер.`
           }));
         } else {
           updateState('selectedRemoteDevice', stillOnline);
+          syncRemoteStateToPlayerUI(stillOnline);
         }
       }
       break;
@@ -529,19 +742,26 @@ if (typeof window !== 'undefined') {
       sendRemoteCommand(targetDeviceId, command, payload);
     }
   });
+  window.addEventListener('remote:local-seek', (e) => {
+    if (state.selectedRemoteDevice && e.detail && typeof e.detail.seconds === 'number') {
+      resetRemoteProgressAnchor(e.detail.seconds);
+    }
+  });
   window.addEventListener('player:state-change', () => broadcastCurrentState(true));
   window.addEventListener('player:track-change', () => broadcastCurrentState(true));
   window.addEventListener('loudness:changed', () => broadcastCurrentState(true));
   window.addEventListener('online', () => initRemoteConnect());
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      if (!ws || ws.readyState !== WebSocket.OPEN) {
-        initRemoteConnect();
-      } else {
-        requestDevices();
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          initRemoteConnect();
+        } else {
+          requestDevices();
+        }
       }
-    }
-  });
+    });
+  }
   window.addEventListener('focus', () => {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       initRemoteConnect();

@@ -10,6 +10,7 @@ import { fetchLyrics, refreshLyrics } from './api.js';
 import { seekTime } from './player.js';
 
 let currentLyricsTrackId = null;
+let lyricsFetchInFlightTrackId = null;
 let lyricsAbortController = null;
 
 export function initLyrics() {
@@ -94,8 +95,14 @@ export function toggleLyricsOverlay(forceState = null) {
     overlay.classList.add('active');
     if (state.currentTrack) {
       updateLyricsOverlayTrackInfo(state.currentTrack);
-      if (currentLyricsTrackId !== state.currentTrack.id) {
+      if (
+        typeof state.currentTrack.id === 'number' &&
+        state.currentTrack.id > 0 &&
+        currentLyricsTrackId !== state.currentTrack.id
+      ) {
         loadTrackLyrics(state.currentTrack.id);
+      } else if (!(typeof state.currentTrack.id === 'number' && state.currentTrack.id > 0)) {
+        renderLyricsEmpty('Текст песни недоступен в режиме предпрослушивания');
       }
     }
 
@@ -163,7 +170,12 @@ function updateLyricsOverlayTrackInfo(track) {
  * Загрузка текста песни для указанного трека с защитой от Race Condition.
  */
 export async function loadTrackLyrics(trackId) {
-  if (currentLyricsTrackId === trackId && state.lyrics && state.lyrics.length > 0) return;
+  if (
+    currentLyricsTrackId === trackId &&
+    (lyricsFetchInFlightTrackId === trackId || (state.lyrics && state.lyrics.length > 0))
+  ) {
+    return;
+  }
 
   if (lyricsAbortController) {
     lyricsAbortController.abort();
@@ -172,6 +184,7 @@ export async function loadTrackLyrics(trackId) {
   const currentSignal = lyricsAbortController.signal;
 
   currentLyricsTrackId = trackId;
+  lyricsFetchInFlightTrackId = trackId;
 
   const container = document.getElementById('lyricsContainer');
   if (container) {
@@ -208,6 +221,10 @@ export async function loadTrackLyrics(trackId) {
     if (err.name === 'AbortError' || currentLyricsTrackId !== trackId) return;
     console.warn('Ошибка при получении текста песни:', err);
     renderLyricsEmpty('Не удалось загрузить текст песни');
+  } finally {
+    if (lyricsFetchInFlightTrackId === trackId) {
+      lyricsFetchInFlightTrackId = null;
+    }
   }
 }
 
