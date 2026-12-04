@@ -64,19 +64,21 @@ def test_covers_fallback_svg(client, sample_track, auth_headers, monkeypatch):
     assert b"<svg" in res.content
 
 
-def test_covers_refresh(client, sample_track, auth_headers):
+def test_covers_refresh(client, sample_track, auth_headers, monkeypatch):
     """Проверяет сброс и обновление обложки трека без реальных сетевых запросов."""
-    from unittest.mock import patch
+    from plugin_system.manager import plugin_manager
+    from unittest.mock import AsyncMock
 
     mock_bytes = b"\xFF\xD8\xFF\xE0" + b"\x11" * 200
-    with patch("plugins.cover_art.plugin.fetch_online_cover", return_value=(mock_bytes, "image/jpeg", "mock")):
-        res = client.post(f"/api/covers/{sample_track.id}/refresh", headers=auth_headers)
-        assert res.status_code == 200
-        assert "status" in res.json()
+    monkeypatch.setattr(plugin_manager, "get_track_cover", AsyncMock(return_value=(mock_bytes, "image/jpeg")))
 
-        # Несуществующий трек -> 404
-        res_404 = client.post("/api/covers/99999/refresh", headers=auth_headers)
-        assert res_404.status_code == 404
+    res = client.post(f"/api/covers/{sample_track.id}/refresh", headers=auth_headers)
+    assert res.status_code == 200
+    assert res.json()["status"] == "ok"
+
+    # Несуществующий трек -> 404
+    res_404 = client.post("/api/covers/99999/refresh", headers=auth_headers)
+    assert res_404.status_code == 404
 
 
 def test_covers_backfill(client, auth_headers, monkeypatch):

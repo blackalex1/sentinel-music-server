@@ -46,6 +46,9 @@ fi
 git config --global --add safe.directory "$SCRIPT_DIR" 2>/dev/null || true
 export GIT_TERMINAL_PROMPT=0
 export GIT_ASKPASS=""
+export GIT_PAGER=cat
+export PAGER=cat
+export GIT_EDITOR=true
 
 # Сохраняем аргументы командной строки для корректного самообновления скрипта
 SCRIPT_ARGS=("$@")
@@ -110,12 +113,12 @@ display_changelog() {
 
     if [ -n "$from_commit" ] && [ -n "$to_commit" ] && [ "$from_commit" != "$to_commit" ]; then
         echo -e "\n  ${CYAN}📝 Список коммитов (${BOLD}${from_commit:0:7} → ${to_commit:0:7}${RESET}${CYAN}):${RESET}"
-        git -c "safe.directory=$SCRIPT_DIR" log --pretty=format:"    • ${YELLOW}${BOLD}%h${RESET} %s ${DIM}(%cr)${RESET}" "${from_commit}..${to_commit}"
+        git --no-pager -c "safe.directory=$SCRIPT_DIR" log --pretty=format:"    • ${YELLOW}${BOLD}%h${RESET} %s ${DIM}(%cr)${RESET}" "${from_commit}..${to_commit}"
         echo ""
 
         echo -e "\n  ${WHITE}${BOLD}📊 Статистика изменений файлов (${GREEN}+${RESET}/${RED}-${RESET}):${RESET}"
         local diff_stat
-        diff_stat=$(git -c "safe.directory=$SCRIPT_DIR" diff --stat --color=always "${from_commit}..${to_commit}" 2>/dev/null || true)
+        diff_stat=$(git --no-pager -c "safe.directory=$SCRIPT_DIR" diff --stat --color=always "${from_commit}..${to_commit}" 2>/dev/null || true)
         if [ -n "$diff_stat" ]; then
             echo "$diff_stat" | sed 's/^/    /'
         else
@@ -127,13 +130,13 @@ display_changelog() {
         local total_diff_lines=0
         if [ "$force_diff" -eq 1 ]; then
             echo -e "  ${CYAN}📄 Детализированный diff измененных строк:${RESET}"
-            git -c "safe.directory=$SCRIPT_DIR" diff -U2 --color=always "${from_commit}..${to_commit}" | sed 's/^/    /'
+            git --no-pager -c "safe.directory=$SCRIPT_DIR" diff -U2 --color=always "${from_commit}..${to_commit}" | sed 's/^/    /'
             echo ""
         else
-            total_diff_lines=$(git -c "safe.directory=$SCRIPT_DIR" diff --numstat "${from_commit}..${to_commit}" 2>/dev/null | awk '{s+=$1+$2} END {print s+0}')
+            total_diff_lines=$(git --no-pager -c "safe.directory=$SCRIPT_DIR" diff --numstat "${from_commit}..${to_commit}" 2>/dev/null | awk '{s+=$1+$2} END {print s+0}')
             if [ "$total_diff_lines" -gt 0 ] && [ "$total_diff_lines" -le 100 ]; then
                 echo -e "  ${CYAN}📄 Детализированный diff строк (до 100 измененных строк):${RESET}"
-                git -c "safe.directory=$SCRIPT_DIR" diff -U1 --color=always "${from_commit}..${to_commit}" | sed 's/^/    /'
+                git --no-pager -c "safe.directory=$SCRIPT_DIR" diff -U1 --color=always "${from_commit}..${to_commit}" | sed 's/^/    /'
                 echo ""
             elif [ "$total_diff_lines" -gt 100 ]; then
                 echo -e "  ${DIM}💡 Изменено строк: $total_diff_lines. Чтобы увидеть полный построчный diff, запустите: ./update.sh --diff${RESET}\n"
@@ -141,18 +144,18 @@ display_changelog() {
         fi
     else
         echo -e "\n  ${CYAN}📝 Недавние коммиты (текущая версия: ${BOLD}${current_head}${RESET}${CYAN}):${RESET}"
-        git -c "safe.directory=$SCRIPT_DIR" log -n 3 --pretty=format:"    • ${YELLOW}${BOLD}%h${RESET} %s ${DIM}(%cr)${RESET}"
+        git --no-pager -c "safe.directory=$SCRIPT_DIR" log -n 3 --pretty=format:"    • ${YELLOW}${BOLD}%h${RESET} %s ${DIM}(%cr)${RESET}"
         echo ""
         echo -e "\n  ${WHITE}${BOLD}📊 Статистика последнего коммита (${GREEN}+${RESET}/${RED}-${RESET}):${RESET}"
         local last_stat
-        last_stat=$(git -c "safe.directory=$SCRIPT_DIR" show --stat --color=always --format= HEAD 2>/dev/null || true)
+        last_stat=$(git --no-pager -c "safe.directory=$SCRIPT_DIR" show --stat --color=always --format= HEAD 2>/dev/null || true)
         if [ -n "$last_stat" ]; then
             echo "$last_stat" | sed 's/^/    /'
         fi
         echo ""
         if [ "$force_diff" -eq 1 ]; then
             echo -e "  ${CYAN}📄 Построчный diff последнего коммита:${RESET}"
-            git -c "safe.directory=$SCRIPT_DIR" show -U2 --color=always --format= HEAD 2>/dev/null | sed 's/^/    /'
+            git --no-pager -c "safe.directory=$SCRIPT_DIR" show -U2 --color=always --format= HEAD 2>/dev/null | sed 's/^/    /'
             echo ""
         fi
     fi
