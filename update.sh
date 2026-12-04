@@ -47,6 +47,9 @@ git config --global --add safe.directory "$SCRIPT_DIR" 2>/dev/null || true
 export GIT_TERMINAL_PROMPT=0
 export GIT_ASKPASS=""
 
+# Сохраняем аргументы командной строки для корректного самообновления скрипта
+SCRIPT_ARGS=("$@")
+
 # Разбор параметров командной строки
 SHOW_DIFF=0
 WATCH_MODE=0
@@ -160,6 +163,8 @@ pull_updates() {
     local origin_url
     origin_url=$(git remote get-url origin 2>/dev/null || echo "https://github.com/blackalex1/sentinel-music-server.git")
 
+    normalize_permissions
+
     local repo_path="blackalex1/sentinel-music-server"
     if [[ "$origin_url" =~ github\.com[:/]([^/]+/[^/.]+)(\.git)? ]]; then
         repo_path="${BASH_REMATCH[1]}"
@@ -179,12 +184,14 @@ pull_updates() {
     echo -e ">> [1/4] 📥 Проверка доступности репозитория (ветка $branch)..."
 
     local fetch_success=0
+    local fetched_ref=""
 
     # Проверяем официальный GitHub
     if run_with_timeout 4 git ls-remote "$origin_url" HEAD &>/dev/null; then
         echo -e "  ${GREEN}✅ Связь с GitHub стабильна. Скачивание обновлений...${RESET}"
-        if git fetch origin "$branch" && git reset --hard "origin/$branch"; then
+        if git fetch origin "$branch"; then
             fetch_success=1
+            fetched_ref="origin/$branch"
         fi
     fi
 
@@ -200,24 +207,43 @@ pull_updates() {
             echo "   -> Проверка зеркала: $host ..."
             if run_with_timeout 4 git ls-remote "$mirror" HEAD &>/dev/null; then
                 echo -e "   ${GREEN}✅ Зеркало $host доступно! Загрузка обновлений...${RESET}"
-                if git fetch "$mirror" "$branch" && git reset --hard FETCH_HEAD; then
+                if git fetch "$mirror" "$branch"; then
                     fetch_success=1
+                    fetched_ref="FETCH_HEAD"
                     break
                 fi
             fi
         done
     fi
 
+    if [ "$fetch_success" -ne 1 ]; then
+        if [ "$stashed" -eq 1 ]; then
+            echo -e "  ${CYAN}🔄 Восстановление локальных изменений из stash...${RESET}"
+            git stash pop 2>/dev/null || true
+        fi
+        echo -e "  ${RED}❌ Ошибка: ни официальный GitHub, ни резервные зеркала не ответили на запрос.${RESET}"
+        echo "Пожалуйста, проверьте интернет-соединение или настройки DNS."
+        exit 1
+    fi
+
+    normalize_permissions
+
+    if ! git reset --hard "$fetched_ref"; then
+        echo -e "  ${RED}❌ Ошибка: не удалось применить обновления (${fetched_ref}).${RESET}"
+        echo -e "  ${YELLOW}💡 Если возникла ошибка прав в data/, выполните: sudo chown -R 1000:\$(id -g) data && sudo chmod -R u+rwX,g+rwX data${RESET}"
+        if [ "$stashed" -eq 1 ]; then
+            echo -e "  ${CYAN}🔄 Восстановление локальных изменений из stash...${RESET}"
+            git stash pop 2>/dev/null || true
+        fi
+        exit 1
+    fi
+
+    normalize_permissions
+
     # Восстановление локальных изменений из stash при наличии
     if [ "$stashed" -eq 1 ]; then
         echo -e "  ${CYAN}🔄 Восстановление локальных изменений из stash...${RESET}"
         git stash pop 2>/dev/null || true
-    fi
-
-    if [ "$fetch_success" -ne 1 ]; then
-        echo -e "  ${RED}❌ Ошибка: ни официальный GitHub, ни резервные зеркала не ответили на запрос.${RESET}"
-        echo "Пожалуйста, проверьте интернет-соединение или настройки DNS."
-        exit 1
     fi
 
     NEW_HEAD=$(git rev-parse HEAD 2>/dev/null || true)
@@ -231,7 +257,7 @@ pull_updates() {
             if git diff --name-only "$OLD_HEAD" "$NEW_HEAD" 2>/dev/null | grep -q "update.sh"; then
                 echo -e "  ${CYAN}🔄 Скрипт update.sh был обновлен. Перезапуск обновленного скрипта...${RESET}\n"
                 export SENTINEL_RELOADED=1
-                exec bash "$0" "$@"
+                exec bash "$0" "${SCRIPT_ARGS[@]}"
             fi
         fi
     else
@@ -287,6 +313,80 @@ build_and_restart_containers() {
     return 0
 }
 
+normalize_permissions() {
+    local host_uid host_gid
+    host_uid="${SUDO_UID:-$(id -u)}"
+    host_gid="${SUDO_GID:-$(id -g)}"
+    if [ -z "$host_gid" ] || [ "$host_gid" = "0" ]; then
+        host_gid="1000"
+    fi
+
+    local data_uid=""
+    if [ -d "data" ]; then
+        data_uid=$(stat -c '%u' data 2>/dev/null || true)
+    fi
+
+    local needs_priv=0
+    if [ -d "data" ]; then
+        if [ "$data_uid" != "1000" ] || [ ! -w "data" ] || [ ! -x "data" ] || { [ -e "data/.gitkeep" ] && [ ! -w "data/.gitkeep" ]; }; then
+            needs_priv=1
+        fi
+    fi
+
+    local can_priv=0
+    local use_sudo=""
+    if [ "$(id -u)" -eq 0 ]; then
+        can_priv=1
+    elif command -v sudo >/dev/null 2>&1; then
+        if sudo -n true 2>/dev/null; then
+            can_priv=1
+            use_sudo="sudo -n"
+        elif [ "$needs_priv" -eq 1 ] && [ -t 0 ]; then
+            if sudo true; then
+                can_priv=1
+                use_sudo="sudo"
+            fi
+        fi
+    fi
+
+    _priv_exec() {
+        if [ -n "$use_sudo" ]; then
+            $use_sudo "$@"
+        else
+            "$@"
+        fi
+    }
+
+    if [ -d "data" ]; then
+        if [ "$can_priv" -eq 1 ]; then
+            _priv_exec chown -R "1000:${host_gid}" data 2>/dev/null || true
+            _priv_exec chmod -R u+rwX,g+rwX,o-rwx data 2>/dev/null || true
+            _priv_exec find data -type d -exec chmod g+s {} + 2>/dev/null || true
+        elif [ -w "data" ] && [ "$data_uid" = "1000" ]; then
+            chmod -R u+rwX,g+rwX,o-rwx data 2>/dev/null || true
+        fi
+        local secret_file
+        for secret_file in data/.secret_key data/key.pem; do
+            if [ -e "$secret_file" ]; then
+                if [ "$can_priv" -eq 1 ]; then
+                    _priv_exec chmod 600 "$secret_file" 2>/dev/null || true
+                elif [ -O "$secret_file" ]; then
+                    chmod 600 "$secret_file" 2>/dev/null || true
+                fi
+            fi
+        done
+    fi
+
+    if [ -d "plugins" ]; then
+        if [ "$can_priv" -eq 1 ]; then
+            _priv_exec chown -R "${host_uid}:${host_gid}" plugins 2>/dev/null || true
+            _priv_exec chmod -R u+rwX,go+rX,go-w plugins 2>/dev/null || true
+        elif [ -w "plugins" ]; then
+            chmod -R u+rwX,go+rX,go-w plugins 2>/dev/null || true
+        fi
+    fi
+}
+
 # Режим фонового демона для 1-Click Update из веб-интерфейса
 if [ "$WATCH_MODE" -eq 1 ]; then
     echo -e "=========================================="
@@ -321,26 +421,14 @@ if [ "$WATCH_MODE" -eq 1 ]; then
     exit 0
 fi
 
-# Нормализация прав на тома данных для non-root контейнера (UID 1000)
-if [ -d "data" ]; then
-    sudo chown -R 1000:1000 data 2>/dev/null || true
-    sudo chmod -R u+rwX,g+rwX,o-rwx data 2>/dev/null || chmod -R u+rwX,g+rwX,o-rwx data 2>/dev/null || true
-fi
-if [ -d "plugins" ]; then
-    sudo chmod -R u+rwX,go+rX,go-w plugins 2>/dev/null || chmod -R u+rwX,go+rX,go-w plugins 2>/dev/null || true
-fi
+# Нормализация прав на тома данных: владелец UID 1000 (контейнер appuser), группа хоста (для git/update.sh)
+normalize_permissions
 
 # Скачивание и применение изменений из репозитория
 pull_updates "main"
 
 # Повторная нормализация прав на тома после обновления файлов
-if [ -d "data" ]; then
-    sudo chown -R 1000:1000 data 2>/dev/null || true
-    sudo chmod -R u+rwX,g+rwX,o-rwx data 2>/dev/null || chmod -R u+rwX,g+rwX,o-rwx data 2>/dev/null || true
-fi
-if [ -d "plugins" ]; then
-    sudo chmod -R u+rwX,go+rX,go-w plugins 2>/dev/null || chmod -R u+rwX,go+rX,go-w plugins 2>/dev/null || true
-fi
+normalize_permissions
 
 # Бесшовная пересборка и запуск контейнеров
 if command -v docker &> /dev/null; then
