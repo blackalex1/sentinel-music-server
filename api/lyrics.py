@@ -1,4 +1,5 @@
 import os
+import re
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
@@ -9,6 +10,29 @@ from api.deps import get_current_user, get_current_admin_user
 from plugin_system.manager import plugin_manager
 
 router = APIRouter(prefix="/lyrics", tags=["Тексты песен"])
+
+_LRC_TS_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+
+
+def _parse_basic_lrc(raw_lrc: str) -> list[dict]:
+    """Базовый разбор LRC из БД на случай отсутствия или отключения плагина текстов."""
+    entries: list[dict] = []
+    for raw_line in (raw_lrc or "").splitlines():
+        timestamps = list(_LRC_TS_RE.finditer(raw_line))
+        if not timestamps:
+            continue
+        text = _LRC_TS_RE.sub("", raw_line).strip()
+        if not text:
+            continue
+        for m in timestamps:
+            minutes = int(m.group(1))
+            seconds = int(m.group(2))
+            frac = m.group(3) or ""
+            ms_part = int(frac.ljust(3, "0")[:3]) if frac else 0
+            time_ms = (minutes * 60 + seconds) * 1000 + ms_part
+            entries.append({"time_ms": time_ms, "time_sec": time_ms / 1000.0, "text": text})
+    entries.sort(key=lambda item: item["time_ms"])
+    return entries
 
 
 @router.get("/{track_id}")
@@ -26,6 +50,15 @@ async def get_track_lyrics(
         raise HTTPException(status_code=404, detail="Трек не найден")
 
     is_synced, lines, raw_text = await plugin_manager.get_track_lyrics(track)
+
+    if not raw_text:
+        if track.lyrics_synced:
+            parsed = _parse_basic_lrc(track.lyrics_synced)
+            if parsed:
+                return {"synced": True, "lines": parsed, "raw": track.lyrics_synced}
+            return {"synced": False, "lines": [], "raw": track.lyrics_synced}
+        if track.lyrics_plain:
+            return {"synced": False, "lines": [], "raw": track.lyrics_plain}
 
     return {
         "synced": is_synced,

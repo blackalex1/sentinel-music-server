@@ -557,7 +557,7 @@ def test_collaborative_graph_client_parsing_and_fallback(monkeypatch):
 
 def test_vector_index_nearest_tracks_search(db_session):
     """Проверяет работу векторного поиска ближайших треков (Nearest Neighbors)."""
-    from database.vector_index import find_nearest_tracks
+    from database.vector_index import find_nearest_tracks, sync_track_embedding_vec
     from recommendations.embeddings import serialize_vector
 
     target = [1.0, 0.9, 0.8, 0.7] + [0.0] * 12
@@ -567,6 +567,9 @@ def test_vector_index_nearest_tracks_search(db_session):
     t_close = Track(title="Near Song", artist="Acoustic Twin", duration=180, audio_format="flac", file_path="near.flac", embedding_json=serialize_vector(close_v))
     t_far = Track(title="Distant Song", artist="Stranger", duration=240, audio_format="flac", file_path="far.flac", embedding_json=serialize_vector(far_v))
     db_session.add_all([t_close, t_far])
+    db_session.commit()
+    sync_track_embedding_vec(db_session, t_close)
+    sync_track_embedding_vec(db_session, t_far)
     db_session.commit()
 
     nearest = find_nearest_tracks(db_session, target_vector=target, limit=2)

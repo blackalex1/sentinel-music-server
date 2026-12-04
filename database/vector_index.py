@@ -143,7 +143,12 @@ def find_nearest_tracks(
                 ordered = [id_map[tid] for tid in found_ids if tid in id_map]
                 if ordered:
                     return ordered[:limit]
-            return []
+            has_pg_vectors = db.query(Track.id).filter(
+                Track.is_discovery == False,
+                text("embedding_vec IS NOT NULL"),
+            ).limit(1).first() is not None
+            if has_pg_vectors:
+                return []
         except Exception:
             if sp:
                 try:
