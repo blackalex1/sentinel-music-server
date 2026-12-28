@@ -83,22 +83,33 @@ def stream_track(
     # Регистрируем трек как активно воспроизводимый
     mark_track_streaming(track.id, target_path)
 
-    # Определяем MIME-тип по расширению фактического файла
+    # Определяем MIME-тип по реальному заголовку контейнера (с картой расширений для бесзаголовочных потоков)
     ext = os.path.splitext(target_path)[1].lower()
-    if ext == ".flac":
-        mime_type = "audio/flac"
-    elif ext == ".ogg":
-        mime_type = "audio/ogg"
-    elif ext == ".opus":
-        mime_type = "audio/opus"
-    elif ext == ".wav":
-        mime_type = "audio/wav"
-    elif ext == ".m4a":
-        mime_type = "audio/mp4"
-    elif ext == ".aac":
-        mime_type = "audio/aac"
-    else:
-        mime_type = "audio/mpeg"
+    mime_by_ext = {
+        ".flac": "audio/flac",
+        ".ogg": "audio/ogg",
+        ".opus": "audio/opus",
+        ".wav": "audio/wav",
+        ".m4a": "audio/mp4",
+        ".mp4": "audio/mp4",
+        ".aac": "audio/aac",
+    }
+    mime_type = mime_by_ext.get(ext, "audio/mpeg")
+    try:
+        with open(target_path, "rb") as af:
+            head = af.read(64)
+        if head.startswith(b"fLaC"):
+            mime_type = "audio/flac"
+        elif len(head) >= 8 and head[4:8] == b"ftyp":
+            mime_type = "audio/mp4"
+        elif head.startswith(b"OggS"):
+            mime_type = "audio/opus" if b"OpusHead" in head else "audio/ogg"
+        elif head.startswith(b"RIFF") and len(head) >= 12 and head[8:12] == b"WAVE":
+            mime_type = "audio/wav"
+        elif head.startswith(b"ID3"):
+            mime_type = "audio/mpeg"
+    except OSError:
+        pass
 
     gain_db = track.gain_db
     loudness_lufs = track.loudness_lufs

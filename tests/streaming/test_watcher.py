@@ -1,4 +1,5 @@
 import os
+import subprocess
 import time
 from streaming.watcher import MusicLibraryWatcher, MusicEventHandler
 from database.models import Track
@@ -27,7 +28,11 @@ def test_watcher_debounce_and_processing(tmp_path, db_session):
     и успешно индексирует трек в базе данных после стабилизации файла.
     """
     music_file = tmp_path / "Artist Test - Debounce Track.mp3"
-    music_file.write_bytes(b"ID3" + b"\x00" * 200)
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "0.2", "-c:a", "libmp3lame", str(music_file)],
+        check=True,
+        capture_output=True,
+    )
 
     # Фабрика сессий, возвращающая текущую тестовую in-memory сессию
     watcher = MusicLibraryWatcher(

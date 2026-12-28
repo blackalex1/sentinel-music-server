@@ -1,22 +1,35 @@
 import os
+import subprocess
 import pytest
-from streaming.scanner import scan_directory
+from streaming.scanner import scan_directory, extract_metadata
 from database.models import Track
 
 
+def _make_audio(path, extra_args=None, duration=0.4):
+    cmd = ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", str(duration)]
+    if extra_args:
+        cmd.extend(extra_args)
+    cmd.append(str(path))
+    subprocess.run(cmd, check=True, capture_output=True)
+
+
 def test_scan_directory_and_avoid_duplicates(tmp_path, db_session):
-    # Создаем фиктивные файлы в тестовой директории
+    # Создаем валидные аудиофайлы в тестовой директории
     song1 = tmp_path / "artist1 - song1.mp3"
-    song1.write_bytes(b"ID3" + b"\x00" * 512)
+    _make_audio(song1, ["-c:a", "libmp3lame", "-b:a", "128k"])
 
     song2 = tmp_path / "artist2 - song2.flac"
-    song2.write_bytes(b"fLaC" + b"\x00" * 512)
+    _make_audio(song2)
 
     # Неподдерживаемый файл (должен игнорироваться)
     ignore_file = tmp_path / "readme.txt"
     ignore_file.write_text("Hello world", encoding="utf-8")
 
-    # 1. Первое сканирование: должно найти 2 трека
+    # Поврежденный неаудио-файл (должен отклоняться без 0:00-мусора)
+    corrupt_file = tmp_path / "bad - file.mp3"
+    corrupt_file.write_bytes(b"NOT_REAL_AUDIO_DATA")
+
+    # 1. Первое сканирование: должно найти ровно 2 валидных трека
     added = scan_directory(str(tmp_path), db_session)
     assert added == 2
     assert db_session.query(Track).count() == 2
@@ -162,3 +175,58 @@ def test_scan_single_file_preserves_library_duplicate(tmp_path, db_session, monk
     assert old_mp3.exists()
     tracks = db_session.query(Track).filter(Track.title == 'Song', Track.artist == 'Artist').all()
     assert len(tracks) == 2
+
+
+def test_extract_metadata_universal_formats_and_repairs_zero_duration(tmp_path, db_session):
+    """Универсальный парсер ffprobe читает FLAC без тегов, несовпадающие контейнеры, Ogg/Opus/M4A и лечит duration=0.0."""
+    # 1. Полностью лишённый тегов FLAC (ранее bool(mutagen) == False давал 0:00)
+    untagged_flac = tmp_path / "01. Оттепель.flac"
+    _make_audio(untagged_flac, ["-map_metadata", "-1"], duration=0.6)
+    meta_flac = extract_metadata(str(untagged_flac))
+    assert meta_flac is not None
+    assert meta_flac["audio_format"] == "flac"
+    assert meta_flac["duration"] >= 0.5
+    assert meta_flac["bitrate"] is not None and meta_flac["bitrate"] > 0
+
+    # 2. AAC в MP4-контейнере, сохранённый с расширением .flac
+    fake_ext_flac = tmp_path / "Misnamed.flac"
+    _make_audio(fake_ext_flac, ["-f", "mp4", "-c:a", "aac", "-b:a", "128k"], duration=0.5)
+    meta_misnamed = extract_metadata(str(fake_ext_flac))
+    assert meta_misnamed is not None
+    assert meta_misnamed["audio_format"] == "aac"
+    assert meta_misnamed["duration"] >= 0.4
+
+    # 3. Ogg Opus с тегами в потоке (stream.tags)
+    opus_file = tmp_path / "stream_tags.opus"
+    _make_audio(
+        opus_file,
+        ["-c:a", "libopus", "-metadata:s:a:0", "title=Stream Title", "-metadata:s:a:0", "artist=Opus Artist", "-metadata:s:a:0", "date=2025"],
+        duration=0.5,
+    )
+    meta_opus = extract_metadata(str(opus_file))
+    assert meta_opus is not None
+    assert meta_opus["audio_format"] == "opus"
+    assert meta_opus["title"] == "Stream Title"
+    assert meta_opus["artist"] == "Opus Artist"
+    assert meta_opus["year"] == 2025
+    assert meta_opus["duration"] >= 0.4
+
+    # 4. Автопочинка уже существующей записи с duration=0.0 без создания дубликата
+    broken_row = Track(
+        title="01. Оттепель",
+        artist="Unknown Artist",
+        duration=0.0,
+        audio_format="flac",
+        bitrate=None,
+        file_path=str(untagged_flac.resolve()),
+    )
+    db_session.add(broken_row)
+    db_session.commit()
+    broken_id = broken_row.id
+
+    added = scan_directory(str(tmp_path), db_session)
+    db_session.refresh(broken_row)
+    assert broken_row.id == broken_id
+    assert broken_row.duration >= 0.5
+    assert broken_row.bitrate > 0
+    assert added == 2  # добавились только fake_ext_flac и opus_file, а broken_row починен на месте

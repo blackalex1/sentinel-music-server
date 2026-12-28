@@ -373,9 +373,40 @@ def test_analyzer_handles_concurrent_track_delete_and_watcher_shared_session(db_
     db_session.expunge_all()
 
     audio_file = tmp_path / "Watcher Artist - Safe Debounce.mp3"
-    audio_file.write_bytes(b"ID3" + b"\x00" * 128)
+    import subprocess
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "0.2", "-c:a", "libmp3lame", str(audio_file)],
+        check=True,
+        capture_output=True,
+    )
     watcher_shared = MusicLibraryWatcher(music_dir=str(tmp_path), debounce_seconds=0.0, session_factory=lambda: db_session)
     watcher_shared.queue_file(str(audio_file))
     assert watcher_shared.process_pending_files() == 1
     assert watcher_shared._analyze_threads == []
     watcher_shared.stop()
+
+
+def test_stream_mime_uses_container_magic_bytes(client, auth_headers, db_session, monkeypatch):
+    """Стриминг отдаёт корректный Content-Type по заголовку контейнера (напр. audio/mp4 для AAC в .flac)."""
+    import subprocess
+    from core.config import settings
+
+    music_root = os.path.abspath(settings.MUSIC_DIR)
+    os.makedirs(music_root, exist_ok=True)
+    misnamed = os.path.join(music_root, "magic_container_check.flac")
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "0.2", "-f", "mp4", "-c:a", "aac", misnamed],
+        check=True,
+        capture_output=True,
+    )
+    try:
+        tr = Track(title="Magic Check", artist="Artist", duration=0.2, audio_format="aac", file_path=misnamed)
+        db_session.add(tr)
+        db_session.commit()
+
+        res = client.get(f"/api/stream/{tr.id}", headers=auth_headers)
+        assert res.status_code == 200
+        assert res.headers.get("content-type", "").startswith("audio/mp4")
+    finally:
+        if os.path.exists(misnamed):
+            os.remove(misnamed)

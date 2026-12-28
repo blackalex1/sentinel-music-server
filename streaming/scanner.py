@@ -1,7 +1,10 @@
+import json
+import math
 import os
+import re
+import subprocess
 from pathlib import Path
-from typing import Optional
-from mutagen import File as MutagenFile
+from typing import Any, Dict, Optional
 from sqlalchemy.orm import Session
 
 from database.models import Track
@@ -27,51 +30,142 @@ def sanitize_str(val: Optional[str]) -> Optional[str]:
     return cleaned if cleaned else None
 
 
-def extract_metadata(file_path: str) -> dict:
-    """Извлекает аудио-метаданные и теги через Mutagen с надежным фоллбэком."""
-    audio = None
+_CODEC_FORMAT_MAP = {
+    "flac": "flac",
+    "alac": "alac",
+    "mp3": "mp3",
+    "mp2": "mp2",
+    "opus": "opus",
+    "vorbis": "ogg",
+    "wavpack": "wv",
+    "wmav1": "wma",
+    "wmav2": "wma",
+    "wmapro": "wma",
+    "wmalossless": "wma",
+}
+
+
+def _resolve_audio_format(codec_name: str, file_path: str) -> str:
+    """Определяет канонический формат аудио по реальному кодеку потока ffprobe."""
+    codec = (codec_name or "").strip().lower()
+    ext = Path(file_path).suffix.lstrip(".").lower()
+    if codec in _CODEC_FORMAT_MAP:
+        return _CODEC_FORMAT_MAP[codec]
+    if codec == "aac":
+        return "m4a" if ext == "m4a" else "aac"
+    if codec.startswith("pcm_"):
+        return "wav"
+    return codec or ext
+
+
+def _parse_positive_float(val: Any) -> Optional[float]:
     try:
-        audio = MutagenFile(file_path)
-    except Exception:
-        pass
+        num = float(val)
+        return num if math.isfinite(num) and num > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_bitrate_kbps(val: Any) -> Optional[int]:
+    try:
+        bps = int(float(val))
+        return max(1, round(bps / 1000)) if bps > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_year(val: Any) -> Optional[int]:
+    match = re.search(r"\b(1[89]\d{2}|20\d{2})\b", str(val or ""))
+    return int(match.group(1)) if match else None
+
+
+def _probe_audio_file(file_path: str) -> Optional[Dict[str, Any]]:
+    """Читает метаданные и параметры потока через единый универсальный анализатор ffprobe."""
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_format",
+                "-show_streams",
+                "-of", "json",
+                file_path,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("ffprobe не найден в системе; установите ffmpeg") from exc
+    except subprocess.TimeoutExpired:
+        return None
+
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+
+    try:
+        return json.loads(proc.stdout)
+    except (TypeError, ValueError):
+        return None
+
+
+def extract_metadata(file_path: str) -> Optional[dict]:
+    """
+    Универсально извлекает длительность, битрейт, реальный формат кодека и теги
+    для любого аудиоконтейнера через единый движок ffprobe.
+    """
+    if not file_path or not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+        return None
+
+    probe = _probe_audio_file(file_path)
+    if not probe:
+        return None
+
+    fmt_info = probe.get("format") or {}
+    streams = probe.get("streams") or []
+    audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if not audio_stream:
+        return None
+
+    duration = (
+        _parse_positive_float(audio_stream.get("duration"))
+        or _parse_positive_float(fmt_info.get("duration"))
+    )
+    if not duration:
+        return None
+
+    bitrate = (
+        _parse_bitrate_kbps(audio_stream.get("bit_rate"))
+        or _parse_bitrate_kbps(fmt_info.get("bit_rate"))
+    )
+
+    # Объединяем теги потока (Ogg/Opus) и контейнера (FLAC/MP3/MP4/WAV) без учёта регистра
+    tags: Dict[str, Any] = {}
+    for source_tags in (audio_stream.get("tags"), fmt_info.get("tags")):
+        if isinstance(source_tags, dict):
+            for k, v in source_tags.items():
+                if v is not None:
+                    tags[str(k).strip().lower()] = v
 
     filename_base = os.path.splitext(os.path.basename(file_path))[0]
-    title = filename_base
-    artist = "Unknown Artist"
+    fallback_title = filename_base
+    fallback_artist = "Unknown Artist"
     if " - " in filename_base:
         parts = filename_base.split(" - ", 1)
-        artist = parts[0].strip()
-        title = parts[1].strip()
+        fallback_artist = parts[0].strip() or fallback_artist
+        fallback_title = parts[1].strip() or fallback_title
 
-    album = None
-    year = None
-
-    # Попытка извлечь теги из VorbisComment (FLAC) или ID3 (MP3)
-    if audio and audio.tags:
-        tags = audio.tags
-        if hasattr(tags, "get"):
-            t = tags.get("title") or tags.get("TITLE") or tags.get("TIT2")
-            if t:
-                title = str(t[0]) if isinstance(t, list) else str(t)
-            a = tags.get("artist") or tags.get("ARTIST") or tags.get("TPE1")
-            if a:
-                artist = str(a[0]) if isinstance(a, list) else str(a)
-            alb = tags.get("album") or tags.get("ALBUM") or tags.get("TALB")
-            if alb:
-                album = str(alb[0]) if isinstance(alb, list) else str(alb)
-            date = tags.get("date") or tags.get("DATE") or tags.get("TDRC")
-            if date:
-                try:
-                    year = int(str(date[0])[:4])
-                except (ValueError, TypeError):
-                    pass
-
-    duration = getattr(audio.info, "length", 0.0) if (audio and hasattr(audio, "info")) else 0.0
-    bitrate = getattr(audio.info, "bitrate", None) if (audio and hasattr(audio, "info")) else None
-    if bitrate:
-        bitrate = int(bitrate / 1000)
-
-    ext = Path(file_path).suffix.lstrip(".").lower()
+    title = tags.get("title") or tags.get("tit2") or fallback_title
+    artist = (
+        tags.get("artist")
+        or tags.get("tpe1")
+        or tags.get("album_artist")
+        or tags.get("albumartist")
+        or fallback_artist
+    )
+    album = tags.get("album") or tags.get("talb")
+    year = _parse_year(tags.get("date") or tags.get("year") or tags.get("tdrc") or tags.get("tyer"))
+    audio_format = _resolve_audio_format(audio_stream.get("codec_name") or "", file_path)
 
     # Проверка наличия уже сохраненного .lrc файла рядом с музыкой
     lyrics_synced = None
@@ -89,12 +183,33 @@ def extract_metadata(file_path: str) -> dict:
         "album": sanitize_str(album),
         "year": year,
         "duration": duration,
-        "audio_format": ext,
+        "audio_format": audio_format,
         "bitrate": bitrate,
         "file_size": os.path.getsize(file_path),
         "file_path": file_path,
         "lyrics_synced": sanitize_str(lyrics_synced),
     }
+
+
+def _apply_repaired_metadata(track: Track, meta: dict) -> None:
+    """Обновляет технические параметры и недостающие теги у уже проиндексированного трека."""
+    track.duration = meta["duration"]
+    if meta.get("bitrate"):
+        track.bitrate = meta["bitrate"]
+    if meta.get("audio_format"):
+        track.audio_format = meta["audio_format"]
+    if meta.get("file_size"):
+        track.file_size = meta["file_size"]
+    if (not track.artist or track.artist == "Unknown Artist") and meta.get("artist") and meta["artist"] != "Unknown Artist":
+        track.artist = meta["artist"]
+    if (not track.title or track.title == "Unknown Title") and meta.get("title"):
+        track.title = meta["title"]
+    if not track.album and meta.get("album"):
+        track.album = meta["album"]
+    if not track.year and meta.get("year"):
+        track.year = meta["year"]
+    if not track.lyrics_synced and meta.get("lyrics_synced"):
+        track.lyrics_synced = meta["lyrics_synced"]
 
 
 def scan_single_file(file_path: str, db: Session) -> Optional[Track]:
@@ -113,6 +228,14 @@ def scan_single_file(file_path: str, db: Session) -> Optional[Track]:
     full_path = os.path.abspath(file_path)
     existing = db.query(Track).filter(Track.file_path == full_path).first()
     if existing:
+        if existing.duration is not None and existing.duration > 0:
+            return existing
+        meta = extract_metadata(full_path)
+        if not meta:
+            return existing
+        _apply_repaired_metadata(existing, meta)
+        db.commit()
+        db.refresh(existing)
         return existing
 
     meta = extract_metadata(full_path)
@@ -234,8 +357,10 @@ def scan_directory(music_dir: str, db: Session, batch_size: int = 50) -> int:
     if not os.path.exists(music_dir):
         return 0
 
-    # Предзагружаем все пути из БД в один set в памяти, устраняя N+1 round-trips
-    existing_paths = {p[0] for p in db.query(Track.file_path).all()}
+    # Пропускаем только уже корректно проиндексированные треки; записи с duration <= 0 пересканируются автоматически
+    all_rows = db.query(Track.file_path, Track.duration).all()
+    existing_paths = {p for p, dur in all_rows if dur is not None and dur > 0}
+    broken_paths = {p for p, dur in all_rows if dur is None or dur <= 0}
 
     for root, _, files in os.walk(music_dir):
         for f in files:
@@ -246,11 +371,12 @@ def scan_directory(music_dir: str, db: Session, batch_size: int = 50) -> int:
                     continue
                 try:
                     track = scan_single_file(full_path, db)
-                    if track:
+                    if track and track.duration is not None and track.duration > 0:
                         existing_paths.add(full_path)
-                        added_count += 1
-                        if added_count % batch_size == 0:
-                            print(f"[Scanner] Проиндексировано: {added_count} треков...", flush=True)
+                        if full_path not in broken_paths:
+                            added_count += 1
+                            if added_count % batch_size == 0:
+                                print(f"[Scanner] Проиндексировано: {added_count} треков...", flush=True)
                 except Exception as e:
                     db.rollback()
                     print(f"[Scanner] Пропуск файла {f} из-за ошибки: {e}", flush=True)

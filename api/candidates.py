@@ -359,8 +359,15 @@ async def replace_track_version(
     if not success or not os.path.exists(new_file_path):
         raise HTTPException(status_code=500, detail="Не удалось загрузить выбранную версию трека")
 
-    # Сначала фиксируем новые метаданные в БД (если commit упадёт, старый файл останется цел)
+    # Сначала фиксируем новые метаданные в БД (если commit упадёт или файл повреждён, старый файл останется цел)
     meta = extract_metadata(new_file_path)
+    if not meta:
+        if (not old_path or os.path.abspath(new_file_path) != os.path.abspath(old_path)) and os.path.exists(new_file_path):
+            try:
+                os.remove(new_file_path)
+            except Exception:
+                pass
+        raise HTTPException(status_code=500, detail="Загруженный аудиофайл поврежден или не содержит аудиопотока")
     track.file_path = new_file_path
     track.title = meta.get("title") or c_tit
     track.artist = meta.get("artist") or c_art
@@ -528,6 +535,13 @@ async def download_candidate_endpoint(
 
     # Проверяем и регистрируем в БД
     meta = extract_metadata(target_path)
+    if not meta:
+        if os.path.exists(target_path):
+            try:
+                os.remove(target_path)
+            except Exception:
+                pass
+        raise HTTPException(status_code=500, detail="Загруженный аудиофайл поврежден или не содержит аудиопотока")
     track = Track(
         title=meta.get("title") or c_tit,
         artist=meta.get("artist") or c_art,

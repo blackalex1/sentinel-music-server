@@ -257,8 +257,20 @@ def test_upload_tracks_lifecycle(client, auth_headers, tmp_path, monkeypatch, db
     assert unsup_data["total_failed"] == 1
     assert "не поддерживается" in unsup_data["failed"][0]["error"]
 
-    # 3. Загрузка валидного аудиофайла (создаем MP3 через сэмпл или байты с ID3)
-    sample_mp3_content = b"ID3\x04\x00\x00\x00\x00\x00#TIT2\x00\x00\x00\x0b\x00\x00\x03Uploaded" + (b"\xff\xfb\x90d" * 500)
+    # 3. Загрузка валидного аудиофайла (настоящий MP3 через ffmpeg)
+    import subprocess
+    gen_mp3 = tmp_path / "_gen_upload.mp3"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+            "-t", "0.25", "-c:a", "libmp3lame", "-b:a", "128k",
+            "-metadata", "title=Uploaded",
+            str(gen_mp3),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    sample_mp3_content = gen_mp3.read_bytes()
     upload_res = client.post(
         "/api/tracks/upload",
         headers=auth_headers,
