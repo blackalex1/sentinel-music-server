@@ -185,8 +185,8 @@ class AcmeClient:
                     return False
         return False
 
-    def finalize_order(self, finalize_url: str, domain: str, domain_key) -> Optional[str]:
-        """Генерирует CSR и отправляет на финализацию заказа."""
+    def finalize_order(self, finalize_url: str, domain: str, domain_key, order_url: Optional[str] = None) -> Optional[str]:
+        """Генерирует CSR и отправляет на финализацию заказа, опрашивая order_url при обработке."""
         csr = (
             x509.CertificateSigningRequestBuilder()
             .subject_name(x509.Name([
@@ -203,6 +203,7 @@ class AcmeClient:
 
         import time
         status, res_json, _ = self._sign_and_post(finalize_url, payload)
+        poll_target = order_url or finalize_url
         if status == 200:
             for _ in range(15):
                 cert_url = res_json.get("certificate")
@@ -211,5 +212,5 @@ class AcmeClient:
                 if res_json.get("status") == "invalid":
                     return None
                 time.sleep(2)
-                status, res_json, _ = self._sign_and_post(finalize_url, None)
+                status, res_json, _ = self._sign_and_post(poll_target, None)
         return None

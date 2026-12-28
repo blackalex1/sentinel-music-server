@@ -154,8 +154,15 @@ def test_candidate_preview_endpoint_rejects_unsupported(client, auth_headers):
 
 
 def test_candidate_preview_endpoint_streaming(client, auth_headers, monkeypatch):
+    import socket
     from unittest.mock import MagicMock
     from api.candidates import _register_candidates
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))],
+    )
 
     _register_candidates([{
         "candidate_id": "mock_preview_99999",

@@ -266,9 +266,17 @@ def test_download_candidate_web(client, auth_headers, tmp_path, monkeypatch):
 
 
 def test_preview_candidate_stream(client, auth_headers, monkeypatch):
+    import socket
     import requests
     from plugin_system.manager import plugin_manager
     from api.candidates import _register_candidates
+
+    # Гарантируем детерминированный публичный DNS-резолв example.com в офлайн/прокси-среде
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))],
+    )
 
     # 1. Несуществующий кандидат -> 404
     r_404 = client.get("/api/tracks/candidates/preview?candidate_id=non_existent_999", headers=auth_headers)

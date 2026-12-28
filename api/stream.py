@@ -8,10 +8,11 @@ from sqlalchemy.orm import Session
 logger = logging.getLogger("sentinel.stream")
 
 from database.db import get_db, SessionLocal
-from database.models import User, UserReaction, Track, PlayHistory
+from database.models import User, UserReaction, Track, PlayHistory, apply_user_reactions_to_tracks
 from recommendations.vibe_engine import VibeEngine
 from recommendations.analyzer import library_analyzer
 from recommendations.discovery import discovery_engine
+from recommendations.embeddings import invalidate_centroid_cache
 from plugin_system.manager import plugin_manager
 from api.deps import get_current_user, get_current_admin_user
 
@@ -55,7 +56,7 @@ def get_next_stream_track(
     if skipped_artists:
         parsed_skipped_artists = [a.strip() for a in skipped_artists.split(",") if a.strip()]
 
-    engine = VibeEngine(db, session_factory=SessionLocal)
+    engine = VibeEngine(db, session_factory=SessionLocal, user_id=current_user.id)
     next_track = engine.get_next_vibe_track(
         current_track_id=current_track_id,
         recent_track_ids=parsed_recent_ids,
@@ -72,6 +73,9 @@ def get_next_stream_track(
         if discovery_ratio >= 1.0:
             raise HTTPException(status_code=404, detail="Нет доступных новых треков из интернета. Проверьте подключение к сети.")
         raise HTTPException(status_code=404, detail="Нет доступных треков для Потока")
+
+    if isinstance(next_track, Track):
+        apply_user_reactions_to_tracks(db, [next_track], current_user.id)
 
     return next_track
 
@@ -96,6 +100,7 @@ def log_playback_event(
     )
     db.add(ph)
     db.commit()
+    invalidate_centroid_cache()
     return {
         "status": "recorded",
         "track_id": payload.track_id,
@@ -148,8 +153,8 @@ def get_discovery_candidates(
     db: Session = Depends(get_db)
 ):
     """Возвращает список актуальных рекомендаций и открытий из музыкального графа."""
-    seeds = discovery_engine.get_seed_artists(db)
-    total_cached, candidates = discovery_engine.get_cached_candidates_snapshot(15)
+    seeds = discovery_engine.get_seed_artists(db, user_id=current_user.id)
+    total_cached, candidates = discovery_engine.get_cached_candidates_snapshot(15, user_id=current_user.id)
     return {
         "seed_artists": seeds,
         "cached_candidates_count": total_cached,
@@ -212,6 +217,7 @@ async def set_reaction(
         reaction.is_liked = False
 
     db.commit()
+    invalidate_centroid_cache()
 
     # Оповещаем все зарегистрированные плагины
     await plugin_manager.notify_reaction(track_id, reaction.is_liked, reaction.is_disliked)
@@ -223,13 +229,15 @@ async def set_reaction(
     except Exception as e:
         logger.debug(f"[Stream] Ошибка синхронизации реакции в Sentinel Connect: {e}")
 
-    # Если это трек из буфера Потока, закрепляем в фонотеке при лайке или удаляем при дизлайке
+    # Если это трек из буфера Потока, закрепляем в фонотеке при лайке или удаляем при дизлайке (с учетом прав)
     from recommendations.buffer_manager import discovery_buffer_manager
     saved_permanent = discovery_buffer_manager.handle_user_reaction(
         track_id,
         is_like=reaction.is_liked,
         is_disliked=reaction.is_disliked,
-        db=db
+        db=db,
+        user_id=current_user.id,
+        is_admin=bool(current_user.is_admin),
     )
 
     return {

@@ -38,9 +38,10 @@ class VibeEngine:
     персонализация (лайки/дизлайки), сессионный кулдаун и управляемая частота открытий.
     """
 
-    def __init__(self, db: Session, session_factory=None):
+    def __init__(self, db: Session, session_factory=None, user_id: Optional[int] = None):
         self.db = db
         self.session_factory = session_factory
+        self.user_id = user_id
 
     def get_next_vibe_track(
         self,
@@ -70,7 +71,9 @@ class VibeEngine:
         # Если discovery_ratio >= 1.0 — это СТРОГИЙ режим: только треки из интернета / буфера открытий!
         if discovery_ratio >= 1.0:
             from .buffer_manager import discovery_buffer_manager
-            buffered_track = discovery_buffer_manager.get_next_buffered_track(self.db, mood=active_mood)
+            buffered_track = discovery_buffer_manager.get_next_buffered_track(
+                self.db, mood=active_mood, user_id=self.user_id
+            )
             if buffered_track:
                 return buffered_track
 
@@ -79,7 +82,8 @@ class VibeEngine:
                 mood=active_mood,
                 session_factory=self.session_factory,
                 allow_preview_fallback=True,
-                only_network=True
+                only_network=True,
+                user_id=self.user_id,
             )
             if self.session_factory:
                 discovery_buffer_manager.ensure_session_factory(self.session_factory)
@@ -98,7 +102,9 @@ class VibeEngine:
 
         if should_discover:
             from .buffer_manager import discovery_buffer_manager
-            buffered_track = discovery_buffer_manager.get_next_buffered_track(self.db, mood=active_mood)
+            buffered_track = discovery_buffer_manager.get_next_buffered_track(
+                self.db, mood=active_mood, user_id=self.user_id
+            )
             if buffered_track:
                 return buffered_track
 
@@ -107,7 +113,8 @@ class VibeEngine:
                 mood=active_mood,
                 session_factory=self.session_factory,
                 allow_preview_fallback=True,
-                only_network=False
+                only_network=False,
+                user_id=self.user_id,
             )
             if self.session_factory:
                 discovery_buffer_manager.ensure_session_factory(self.session_factory)
@@ -116,11 +123,13 @@ class VibeEngine:
             if cand_discovery:
                 return cand_discovery
 
-        # 2. Выборка из локальной фонотеки
+        # 2. Выборка из локальной фонотеки (изолированно по user_id при наличии)
         recent_ids = set(recent_track_ids or [])
 
-        # Исключаем дизлайкнутые треки навсегда через подзапрос в БД
+        # Исключаем дизлайкнутые треки навсегда через подзапрос в БД (только реакции текущего пользователя)
         disliked_subquery = self.db.query(UserReaction.track_id).filter(UserReaction.is_disliked == True)
+        if self.user_id is not None:
+            disliked_subquery = disliked_subquery.filter(UserReaction.user_id == self.user_id)
         query = self.db.query(Track).filter(Track.is_discovery == False).filter(~Track.id.in_(disliked_subquery))
         if recent_ids:
             query = query.filter(~Track.id.in_(recent_ids))
@@ -152,16 +161,17 @@ class VibeEngine:
         )
 
         # 4. Вычисление центроида вкуса пользователя и направляющего вектора сессии
-        user_taste_vec = compute_user_taste_centroid(self.db, mood=active_mood)
+        user_taste_vec = compute_user_taste_centroid(self.db, mood=active_mood, user_id=self.user_id)
         target_direction_vec = (
             update_session_drift_vector(user_taste_vec, curr_vec, action="complete")
             if curr_vec else user_taste_vec
         )
 
         # 5. Двухэтапная генерация кандидатов (Nearest Neighbors HNSW + Serendipity Random)
-        disliked_ids = {
-            r[0] for r in self.db.query(UserReaction.track_id).filter(UserReaction.is_disliked == True).all()
-        }
+        disliked_q = self.db.query(UserReaction.track_id).filter(UserReaction.is_disliked == True)
+        if self.user_id is not None:
+            disliked_q = disliked_q.filter(UserReaction.user_id == self.user_id)
+        disliked_ids = {r[0] for r in disliked_q.all()}
         all_excluded = recent_ids | disliked_ids
         if current_track_id:
             all_excluded.add(current_track_id)
@@ -192,7 +202,11 @@ class VibeEngine:
 
             if not candidates:
                 cand_discovery = discovery_engine.get_discovery_candidate(
-                    self.db, mood=active_mood, session_factory=self.session_factory, allow_preview_fallback=True
+                    self.db,
+                    mood=active_mood,
+                    session_factory=self.session_factory,
+                    allow_preview_fallback=True,
+                    user_id=self.user_id,
                 )
                 if cand_discovery:
                     return cand_discovery
@@ -200,43 +214,57 @@ class VibeEngine:
                 if not candidates:
                     return None
 
-        # Данные персонализации: лайки треков, любимые артисты и история
+        # Данные персонализации: лайки треков, любимые артисты и история (изолированно по user_id)
         candidate_ids = {c.id for c in candidates}
         candidate_artists = {c.artist for c in candidates if c.artist}
 
         liked_track_ids = set()
         if candidate_ids:
-            liked_track_ids = {
-                row[0] for row in self.db.query(UserReaction.track_id)
-                .filter(UserReaction.is_liked == True, UserReaction.track_id.in_(candidate_ids))
-                .all()
-            }
+            liked_q = (
+                self.db.query(UserReaction.track_id, UserReaction.user_id, UserReaction.is_liked, UserReaction.is_disliked)
+                .filter(UserReaction.track_id.in_(candidate_ids))
+            )
+            if self.user_id is not None:
+                liked_q = liked_q.filter(or_(UserReaction.user_id == self.user_id, UserReaction.user_id.is_(None)))
+            u_rx = {}
+            l_rx = {}
+            for tid, r_uid, is_l, is_d in liked_q.all():
+                if self.user_id is not None and r_uid == self.user_id:
+                    u_rx[tid] = (bool(is_l), bool(is_d))
+                elif self.user_id is None or r_uid is None:
+                    l_rx[tid] = (bool(is_l), bool(is_d))
+            merged_rx = {**l_rx, **u_rx}
+            liked_track_ids = {tid for tid, (is_l, is_d) in merged_rx.items() if is_l and not is_d}
 
         liked_artists = set()
         if candidate_artists:
-            liked_artists = {
-                row[0] for row in self.db.query(Track.artist)
+            liked_art_q = (
+                self.db.query(Track.artist)
                 .join(UserReaction, UserReaction.track_id == Track.id)
                 .filter(UserReaction.is_liked == True, Track.artist.in_(candidate_artists))
-                .distinct()
-                .all()
-            }
+            )
+            if self.user_id is not None:
+                liked_art_q = liked_art_q.filter(
+                    or_(UserReaction.user_id == self.user_id, UserReaction.user_id.is_(None)),
+                    ~Track.id.in_(disliked_subquery),
+                )
+            liked_artists = {row[0] for row in liked_art_q.distinct().all()}
 
         play_counts: Dict[int, int] = {}
         skip_counts: Dict[int, int] = {}
         if candidate_ids:
-            play_counts = dict(
-                self.db.query(PlayHistory.track_id, func.count(PlayHistory.id))
-                .filter(PlayHistory.track_id.in_(candidate_ids))
-                .group_by(PlayHistory.track_id)
-                .all()
+            pc_q = self.db.query(PlayHistory.track_id, func.count(PlayHistory.id)).filter(
+                PlayHistory.track_id.in_(candidate_ids)
             )
-            skip_counts = dict(
-                self.db.query(PlayHistory.track_id, func.count(PlayHistory.id))
-                .filter(PlayHistory.track_id.in_(candidate_ids), PlayHistory.skipped == True)
-                .group_by(PlayHistory.track_id)
-                .all()
+            sk_q = self.db.query(PlayHistory.track_id, func.count(PlayHistory.id)).filter(
+                PlayHistory.track_id.in_(candidate_ids),
+                PlayHistory.skipped == True,
             )
+            if self.user_id is not None:
+                pc_q = pc_q.filter(or_(PlayHistory.user_id == self.user_id, PlayHistory.user_id.is_(None)))
+                sk_q = sk_q.filter(or_(PlayHistory.user_id == self.user_id, PlayHistory.user_id.is_(None)))
+            play_counts = dict(pc_q.group_by(PlayHistory.track_id).all())
+            skip_counts = dict(sk_q.group_by(PlayHistory.track_id).all())
 
         # Определение часа суток для Dayparting
         now_utc = datetime.datetime.now(datetime.timezone.utc)

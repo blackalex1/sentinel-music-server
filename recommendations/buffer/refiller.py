@@ -151,6 +151,22 @@ class BufferRefiller:
                 )
                 if success:
                     safe_print(f"[DiscoveryBuffer] [❤️ Upgrade] Трек {artist} - {title} успешно поставлен в очередь загрузки HQ версий")
+                    try:
+                        import os
+                        from core.config import get_music_dir
+                        from database.db import SessionLocal
+                        from streaming.scanner import scan_single_file
+                        from recommendations.embeddings import invalidate_centroid_cache
+                        saved_dir = os.path.join(get_music_dir(), destination)
+                        if os.path.isdir(saved_dir):
+                            with SessionLocal() as sdb:
+                                for fname in os.listdir(saved_dir):
+                                    fpath = os.path.join(saved_dir, fname)
+                                    if os.path.isfile(fpath):
+                                        scan_single_file(fpath, sdb)
+                            invalidate_centroid_cache()
+                    except Exception as se:
+                        safe_print(f"[DiscoveryBuffer] Ошибка пост-сканирования апгрейда: {se}")
                 else:
                     safe_print(f"[DiscoveryBuffer] [❤️ Upgrade] Альтернативных HQ версий для {artist} - {title} не найдено, сохранена текущая версия из буфера.")
             except Exception as e:

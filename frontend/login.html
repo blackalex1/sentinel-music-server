@@ -6,10 +6,13 @@
   <title>Авторизация — Sentinel Music</title>
   <link rel="icon" type="image/svg+xml" href="img/logo.svg">
 
+  <!-- Синхронная активация темы до первой отрисовки -->
+  <script src="js/core/themeBoot.js?v=2.0.0"></script>
+
   <!-- Шрифт Outfit и модульные стили Sentinel Design System -->
   <link rel="stylesheet" href="libs/outfit/outfit.css">
-  <link rel="stylesheet" href="styles/variables.css">
-  <link rel="stylesheet" href="styles/login.css?v=1.0.0">
+  <link rel="stylesheet" href="styles/variables.css?v=2.0.0">
+  <link rel="stylesheet" href="styles/login.css?v=2.0.0">
 </head>
 <body class="login-page">
 
@@ -158,6 +161,8 @@
       </div>
     </div>
 
+    <div class="login-theme-strip" id="loginThemeStrip" role="group" aria-label="Выбор темы оформления"></div>
+
     <div class="login-footer">
       Sentinel Music Ecosystem &bull; Self-Hosted Stream Platform
     </div>
@@ -167,6 +172,38 @@
   <script type="module">
     import { getAuthToken, setAuthToken, setMediaToken, setCurrentUser, clearAuthToken, getServerHost, setServerHost, isTauri } from './js/config.js';
     import { checkAuthStatus, apiLogin, apiRegister, apiFetch } from './js/api.js';
+    import { initThemeEngine, SENTINEL_THEMES, applyTheme, getActiveThemeId } from './js/core/themes.js';
+
+    initThemeEngine();
+
+    function renderLoginThemeStrip() {
+      const strip = document.getElementById('loginThemeStrip');
+      if (!strip) return;
+      const activeId = getActiveThemeId();
+      strip.innerHTML = '';
+      SENTINEL_THEMES.forEach((theme) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `login-theme-chip${theme.id === activeId ? ' active' : ''}`;
+        btn.dataset.themeId = theme.id;
+        btn.title = theme.description;
+
+        const dot = document.createElement('span');
+        dot.className = 'login-theme-dot';
+        dot.style.background = theme.swatches[1];
+
+        const label = document.createElement('span');
+        label.textContent = theme.name;
+
+        btn.append(dot, label);
+        btn.addEventListener('click', () => {
+          applyTheme(theme.id);
+          renderLoginThemeStrip();
+        });
+        strip.appendChild(btn);
+      });
+    }
+    renderLoginThemeStrip();
 
     let currentMode = 'login'; // 'login' | 'register' | 'token'
 
@@ -433,7 +470,7 @@
           if (res.ok) {
             window.location.replace('index.html');
             return;
-          } else {
+          } else if (res.status === 401 || res.status === 403) {
             clearAuthToken();
           }
         } catch (_) {

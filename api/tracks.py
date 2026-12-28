@@ -1,5 +1,7 @@
 import os
 import time
+import glob
+import asyncio
 import aiofiles
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel
@@ -12,9 +14,10 @@ from database.models import Track, User, UserReaction, PlayHistory, PlaylistTrac
 from database.search_index import search_tracks
 from core.security import is_safe_track_file_path
 from api.deps import get_current_user, get_current_admin_user
-from core.config import settings, get_music_dir
+from core.config import settings, get_music_dir, get_data_dir
 from streaming.scanner import scan_single_file
 from recommendations.analyzer import library_analyzer
+from recommendations.embeddings import invalidate_centroid_cache
 
 router = APIRouter(tags=["Треки"])
 
@@ -33,15 +36,16 @@ def get_tracks(
     mood: str | None = Query(None, description="Фильтр по настроению: energy, chill, happy, sad"),
     limit: int = Query(50, ge=1, le=50000),
     offset: int = Query(0, ge=0),
-    sort: str = Query("recent", description="Сортировка: recent, oldest, title, artist"),
+    sort: str | None = Query(None, description="Сортировка: recent, oldest, title, artist"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """Список треков в фонотеке с поддержкой опционального поиска, настроения и сортировки."""
     if q and q.strip():
-        tracks = search_tracks(db, q.strip(), limit=limit, offset=offset)
+        tracks = search_tracks(db, q.strip(), limit=limit, offset=offset, mood=mood, sort=sort)
         return apply_user_reactions_to_tracks(db, tracks, current_user.id)
 
+    effective_sort = sort or "recent"
     query = db.query(Track).options(
         defer(Track.embedding_json),
         defer(Track.lyrics_synced),
@@ -50,13 +54,13 @@ def get_tracks(
     query = apply_library_filter(query)
     query = apply_mood_filter(query, mood)
 
-    if sort == "recent":
+    if effective_sort == "recent":
         query = query.order_by(Track.created_at.desc(), Track.id.desc())
-    elif sort == "oldest":
+    elif effective_sort == "oldest":
         query = query.order_by(Track.id.asc())
-    elif sort == "title":
+    elif effective_sort == "title":
         query = query.order_by(Track.title.asc(), Track.id.asc())
-    elif sort == "artist":
+    elif effective_sort == "artist":
         query = query.order_by(Track.artist.asc(), Track.id.asc())
     else:
         query = query.order_by(Track.created_at.desc(), Track.id.desc())
@@ -156,12 +160,25 @@ def _perform_track_deletion(track: Track, delete_file: bool, db: Session) -> dic
     db.query(UserReaction).filter(UserReaction.track_id == t_id).delete()
     db.query(PlaylistTrack).filter(PlaylistTrack.track_id == t_id).delete()
 
-    # 2. Обновление статуса в буфере открытий (Discovery Buffer)
+    # 2. Обновление статуса в буфере открытий и сброс кэшей обложек / центроида
     try:
         from recommendations.buffer_manager import discovery_buffer_manager
         discovery_buffer_manager.handle_track_deletion(t_id)
     except Exception as e:
         print(f"[DeleteTrack] Предупреждение: ошибка обновления буфера: {e}")
+
+    try:
+        from plugin_system.manager import plugin_manager
+        plugin_manager.clear_cover_cache(t_id)
+    except Exception:
+        pass
+    try:
+        cache_dir = os.path.join(get_data_dir(), "covers_cache")
+        for thumb in glob.glob(os.path.join(cache_dir, f"{t_id}_thumb_*")):
+            os.remove(thumb)
+    except Exception:
+        pass
+    invalidate_centroid_cache()
 
     # 3. Физическое удаление файла с диска
     file_deleted = False
@@ -406,7 +423,7 @@ def delete_track(
     }
 
 
-ALLOWED_AUDIO_EXTENSIONS = {".flac", ".mp3", ".m4a", ".wav", ".ogg"}
+ALLOWED_AUDIO_EXTENSIONS = {".flac", ".mp3", ".m4a", ".wav", ".ogg", ".opus", ".aac"}
 
 
 def sanitize_upload_filename(filename: str) -> str:
@@ -521,9 +538,26 @@ async def upload_tracks(
                 })
                 continue
 
-            # Сканируем файл и добавляем в базу данных
-            track = scan_single_file(dest_path, db)
-            if not track:
+            # Сканируем файл в отдельном рабочем потоке (не блокируем event loop)
+            def _scan_uploaded(path_to_scan: str):
+                with SessionLocal() as scan_db:
+                    scanned = scan_single_file(path_to_scan, scan_db)
+                    if not scanned:
+                        return None
+                    return {
+                        "id": scanned.id,
+                        "title": scanned.title,
+                        "artist": scanned.artist,
+                        "album": scanned.album,
+                        "year": scanned.year,
+                        "duration": scanned.duration,
+                        "audio_format": scanned.audio_format,
+                        "bitrate": scanned.bitrate,
+                        "file_size": scanned.file_size,
+                    }
+
+            scanned_info = await asyncio.to_thread(_scan_uploaded, dest_path)
+            if not scanned_info:
                 if os.path.exists(dest_path):
                     try:
                         os.remove(dest_path)
@@ -536,19 +570,10 @@ async def upload_tracks(
                 continue
 
             # Запускаем фоновый анализ настроения / эмбеддинга
-            background_tasks.add_task(_async_analyze_track, track.id)
+            background_tasks.add_task(_async_analyze_track, scanned_info["id"])
+            invalidate_centroid_cache()
 
-            uploaded_tracks.append({
-                "id": track.id,
-                "title": track.title,
-                "artist": track.artist,
-                "album": track.album,
-                "year": track.year,
-                "duration": track.duration,
-                "audio_format": track.audio_format,
-                "bitrate": track.bitrate,
-                "file_size": track.file_size
-            })
+            uploaded_tracks.append(scanned_info)
 
         except Exception as e:
             if os.path.exists(dest_path):

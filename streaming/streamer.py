@@ -125,8 +125,15 @@ def parse_range_header(range_header: str, file_size: int) -> tuple[int, int]:
         raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable")
 
 
-def file_chunk_generator(path: str, start: int, chunk_len: int, chunk_size: int = 512 * 1024) -> Generator[bytes, None, None]:
+def file_chunk_generator(
+    path: str,
+    start: int,
+    chunk_len: int,
+    chunk_size: int = 512 * 1024,
+    track_id: int | None = None,
+) -> Generator[bytes, None, None]:
     """Потоково отдает байты файла порциями по 512KB без загрузки файла целиком в RAM."""
+    last_touch = time.time()
     try:
         with open(path, "rb") as f:
             f.seek(start)
@@ -137,6 +144,11 @@ def file_chunk_generator(path: str, start: int, chunk_len: int, chunk_size: int 
                 if not data:
                     break
                 bytes_left -= len(data)
+                if track_id is not None:
+                    now = time.time()
+                    if now - last_touch >= 10.0:
+                        mark_track_streaming(track_id, path)
+                        last_touch = now
                 yield data
     except (GeneratorExit, ConnectionResetError, BrokenPipeError):
         # Штатное закрытие соединения браузером / веб-плеером
@@ -150,7 +162,8 @@ def stream_audio_file(
     file_path: str,
     range_header: str | None,
     mime_type: str = "audio/flac",
-    extra_headers: dict | None = None
+    extra_headers: dict | None = None,
+    track_id: int | None = None,
 ) -> StreamingResponse:
     """Обеспечивает HTTP 206 Partial Content для плавной перемотки в веб-плеере."""
     if not os.path.exists(file_path):
@@ -171,14 +184,14 @@ def stream_audio_file(
         headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
         headers["Content-Length"] = str(content_length)
         return StreamingResponse(
-            file_chunk_generator(file_path, start, content_length),
+            file_chunk_generator(file_path, start, content_length, track_id=track_id),
             status_code=206,
             headers=headers
         )
     else:
         headers["Content-Length"] = str(file_size)
         return StreamingResponse(
-            file_chunk_generator(file_path, 0, file_size),
+            file_chunk_generator(file_path, 0, file_size, track_id=track_id),
             status_code=200,
             headers=headers
         )

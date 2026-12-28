@@ -14,9 +14,13 @@ import { initUI, switchView, loadLibraryTracks, loadPlaylistsData, showAuthModal
 import { toggleExpandedPlayer } from './ui/expandedPlayer.js';
 import { mountLayout } from './components/layout.js';
 import { initRemoteConnect } from './services/remote.js';
+import { loadFrontendPlugins } from './pluginLoader.js';
 import { openExternalUrl } from './ui/settings.js';
+import { initThemeEngine } from './core/themes.js';
 
 document.addEventListener('DOMContentLoaded', async () => {
+  initThemeEngine();
+
   const token = getAuthToken();
   if (!token) {
     window.location.replace('login.html');
@@ -61,7 +65,9 @@ async function bootstrapApp() {
         updateUserInfoUI(user);
 
         // Гарантируем загрузку плагинов при подтверждении сессии
-      
+        await loadFrontendPlugins();
+        window.dispatchEvent(new CustomEvent('plugins:loaded'));
+
         // Инициализация удаленного управления Sentinel Connect
         initRemoteConnect();
 
@@ -101,13 +107,21 @@ async function bootstrapApp() {
         }
         return;
       }
+      if (res.status === 401 || res.status === 403) {
+        clearAuthToken();
+        window.location.replace('login.html');
+        return;
+      }
+      // Временная ошибка сервера (5xx): сохраняем токен, инициализируем локальный режим/ожидание
+      console.warn(`Сервер вернул статус ${res.status} при проверке сессии; токен сохранён.`);
+      return;
     } catch (e) {
-      console.warn('Токен сессии недействителен, требуется повторный вход:', e);
+      console.warn('Ошибка сети при проверке сессии (сервер недоступен?), токен сохранён:', e);
+      return;
     }
   }
 
-  // Если токен отсутствует или не прошел проверку — перенаправляем на отдельную страницу авторизации
-  clearAuthToken();
+  // Токен отсутствует — перенаправляем на страницу авторизации
   window.location.replace('login.html');
 }
 

@@ -252,7 +252,7 @@ function renderUpcomingList() {
     item.className = 'queue-item';
     item.innerHTML = `
       <span class="queue-item-index">${relIdx + 1}</span>
-      ${(() => { const cu = buildCoverUrl(track); return cu ? `<img class="queue-item-cover" src="${cu}" alt="" onerror="this.style.opacity='0.2'" />` : `<div class="queue-item-cover" style="display:flex;align-items:center;justify-content:center;background:var(--bg-card);">${icon('music', { size: 14 })}</div>`; })()}
+      ${(() => { const cu = buildCoverUrl(track, 160); return cu ? `<img class="queue-item-cover" src="${cu}" alt="" loading="lazy" onerror="this.style.opacity='0.2'" />` : `<div class="queue-item-cover" style="display:flex;align-items:center;justify-content:center;background:var(--bg-card);">${icon('music', { size: 14 })}</div>`; })()}
       <div class="queue-item-details">
         <div class="queue-track-title-line">
           <span class="queue-item-title">${escapeHtml(track.title)}</span>
@@ -334,7 +334,7 @@ function renderHistoryList() {
     item.className = 'queue-item history-item';
     item.innerHTML = `
       <span class="queue-item-play-btn" title="Слушать повторно">${icon('play', { size: 14 })}</span>
-      ${(() => { const cu = buildCoverUrl(track); return cu ? `<img class="queue-item-cover" src="${cu}" alt="" onerror="this.style.opacity='0.2'" />` : `<div class="queue-item-cover" style="display:flex;align-items:center;justify-content:center;background:var(--bg-card);">${icon('music', { size: 14 })}</div>`; })()}
+      ${(() => { const cu = buildCoverUrl(track, 160); return cu ? `<img class="queue-item-cover" src="${cu}" alt="" loading="lazy" onerror="this.style.opacity='0.2'" />` : `<div class="queue-item-cover" style="display:flex;align-items:center;justify-content:center;background:var(--bg-card);">${icon('music', { size: 14 })}</div>`; })()}
       <div class="queue-item-details">
         <div class="queue-track-title-line">
           <span class="queue-item-title">${escapeHtml(track.title)}</span>

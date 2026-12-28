@@ -45,7 +45,7 @@ export function showConfirm(options = {}) {
       }
     });
 
-    setupKeyListeners(config.onConfirm, config.onCancel);
+    setupKeyListeners(() => closeActiveDialog(true), () => closeActiveDialog(false));
   });
 }
 

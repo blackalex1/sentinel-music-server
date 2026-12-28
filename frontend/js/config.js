@@ -81,14 +81,19 @@ export function buildCoverUrl(trackOrId, size = null) {
   let trackId = trackOrId;
   if (trackOrId && typeof trackOrId === 'object') {
     const extCover = trackOrId.cover_url || trackOrId.coverUrl || '';
-    if (extCover) {
+    if (extCover && typeof extCover === 'string') {
+      const cleanCover = extCover.trim();
       const apiCoverPrefix = `${base}/api/covers/`;
-      if (!extCover.startsWith(apiCoverPrefix) && !extCover.startsWith('/api/covers/')) {
-        return extCover;
-      }
-      const match = extCover.match(/\/api\/covers\/(\d+)/);
-      if (match) {
-        trackId = parseInt(match[1], 10);
+      if (!cleanCover.startsWith(apiCoverPrefix) && !cleanCover.startsWith('/api/covers/')) {
+        if (/^https?:\/\//i.test(cleanCover) && !/["'<>\r\n\t\s]/.test(cleanCover)) {
+          return cleanCover;
+        }
+        trackId = trackOrId.id;
+      } else {
+        const match = cleanCover.match(/\/api\/covers\/(\d+)/);
+        if (match) {
+          trackId = parseInt(match[1], 10);
+        }
       }
     } else {
       trackId = trackOrId.id;
@@ -118,8 +123,12 @@ export function buildPreviewUrl(candidateId) {
 }
 
 export function getCurrentUser() {
-  const data = localStorage.getItem('music_service_user');
-  return data ? JSON.parse(data) : null;
+  try {
+    const data = localStorage.getItem('music_service_user');
+    return data ? JSON.parse(data) : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 export function setCurrentUser(user) {

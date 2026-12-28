@@ -26,14 +26,32 @@ export function renderSettingsView() {
 
         <!-- Сетка карточек настроек -->
         <div class="settings-grid">
-          
+
+          <!-- 0. Карточка темы оформления (Obsidian Glass / Cyberpunk / Blueprint / Light) -->
+          <div class="settings-card settings-card-wide" id="screenAppearanceCard">
+            <div class="settings-card-header">
+              <div class="settings-card-header-left">
+                <div class="settings-card-icon">${icon('palette', { size: 20 })}</div>
+                <div>
+                  <h3 class="settings-card-title">Тема оформления</h3>
+                  <div class="settings-card-desc">Мгновенное переключение визуального стиля Sentinel Design System без перезагрузки страницы</div>
+                </div>
+              </div>
+              <span class="theme-mode-badge" id="themeModeBadge">DARK</span>
+            </div>
+
+            <div class="theme-selector-grid" id="settingsThemeGrid" role="radiogroup" aria-label="Выбор темы оформления"></div>
+          </div>
+
           <!-- 1. Карточка профиля -->
           <div class="settings-card">
             <div class="settings-card-header">
-              <div class="settings-card-icon">${icon('music', { size: 20 })}</div>
-              <div>
-                <h3 class="settings-card-title">Мой профиль</h3>
-                <div class="settings-card-desc">Изменение имени пользователя и пароля текущей учетной записи</div>
+              <div class="settings-card-header-left">
+                <div class="settings-card-icon">${icon('music', { size: 20 })}</div>
+                <div>
+                  <h3 class="settings-card-title">Мой профиль</h3>
+                  <div class="settings-card-desc">Изменение имени пользователя и пароля текущей учетной записи</div>
+                </div>
               </div>
             </div>
 
@@ -65,10 +83,12 @@ export function renderSettingsView() {
           <!-- 2. Карточка сетевого подключения и Android -->
           <div class="settings-card">
             <div class="settings-card-header">
-              <div class="settings-card-icon">${icon('cast', { size: 20 })}</div>
-              <div>
-                <h3 class="settings-card-title">Подключение и Приложение</h3>
-                <div class="settings-card-desc">Адрес сервера для веб-клиента и сопряжение с мобильным приложением</div>
+              <div class="settings-card-header-left">
+                <div class="settings-card-icon">${icon('cast', { size: 20 })}</div>
+                <div>
+                  <h3 class="settings-card-title">Подключение и Приложение</h3>
+                  <div class="settings-card-desc">Адрес сервера для веб-клиента и сопряжение с мобильным приложением</div>
+                </div>
               </div>
             </div>
 
@@ -97,23 +117,25 @@ export function renderSettingsView() {
             <div id="settingsPluginExtensions"></div>
           </div>
 
-                    <!-- Карточка обновления программы (GitHub) -->
+          <!-- Карточка обновления программы (GitHub) -->
           <div class="settings-card" id="screenAppUpdateCard">
             <div class="settings-card-header">
-              <div class="settings-card-icon" style="color: #38bdf8;">${icon('download', { size: 20 })}</div>
-              <div>
-                <h3 class="settings-card-title">Обновление программы</h3>
-                <div class="settings-card-desc">Проверка доступности свежих версий приложения на GitHub</div>
+              <div class="settings-card-header-left">
+                <div class="settings-card-icon" style="color: var(--accent-cyan);">${icon('download', { size: 20 })}</div>
+                <div>
+                  <h3 class="settings-card-title">Обновление программы</h3>
+                  <div class="settings-card-desc">Проверка доступности свежих версий приложения на GitHub</div>
+                </div>
               </div>
             </div>
 
-            <div style="background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-color); border-radius: 12px; padding: 16px;">
-              <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+            <div class="settings-update-box">
+              <div class="settings-update-row">
                 <div>
-                  <div style="font-size: 0.92rem; font-weight: 600; color: #fff;">
-                    Установленная версия: <span id="appCurrentVersionText" style="color: #a78bfa;">v0.0.2</span>
+                  <div class="settings-update-version">
+                    Установленная версия: <span id="appCurrentVersionText">v0.0.2</span>
                   </div>
-                  <div id="appUpdateStatusText" style="font-size: 0.82rem; color: var(--text-muted); margin-top: 4px;">
+                  <div id="appUpdateStatusText" class="settings-update-status">
                     Нажмите «Проверить обновления» для связи с GitHub.
                   </div>
                 </div>
@@ -126,17 +148,19 @@ export function renderSettingsView() {
                   </button>
                 </div>
               </div>
-              <div id="appUpdateNotes" style="display: none; margin-top: 12px; padding: 10px 12px; background: rgba(0, 0, 0, 0.25); border-radius: 8px; font-size: 0.8rem; color: #cbd5e1; max-height: 100px; overflow-y: auto;"></div>
+              <div id="appUpdateNotes" class="settings-update-notes"></div>
             </div>
           </div>
 
           <!-- 3. Карточка SSL / HTTPS (Доступна администратору) -->
           <div class="settings-card" id="screenSslCard" style="display: none;">
             <div class="settings-card-header">
-              <div class="settings-card-icon" style="color: #10b981;">${icon('checkCircle', { size: 20 })}</div>
-              <div>
-                <h3 class="settings-card-title">Безопасность SSL / HTTPS</h3>
-                <div class="settings-card-desc">Выпуск доверенного сертификата Let's Encrypt (ACME) или самоподписанного</div>
+              <div class="settings-card-header-left">
+                <div class="settings-card-icon" style="color: var(--accent-green);">${icon('checkCircle', { size: 20 })}</div>
+                <div>
+                  <h3 class="settings-card-title">Безопасность SSL / HTTPS</h3>
+                  <div class="settings-card-desc">Выпуск доверенного сертификата Let's Encrypt (ACME) или самоподписанного</div>
+                </div>
               </div>
             </div>
 
@@ -191,7 +215,7 @@ export function renderSettingsView() {
             </div>
 
             <!-- Форма добавления пользователя -->
-            <form id="screenAdminCreateUserForm" style="display: none; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <form id="screenAdminCreateUserForm" class="settings-create-user-form">
               <h4 style="margin: 0 0 10px 0; font-size: 0.88rem; font-weight: 600;">Создать аккаунт</h4>
               <div class="settings-form-row">
                 <div class="form-group" style="flex: 1;">

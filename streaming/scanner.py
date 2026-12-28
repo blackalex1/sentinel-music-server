@@ -102,7 +102,7 @@ def scan_single_file(file_path: str, db: Session) -> Optional[Track]:
     Сканирует один аудиофайл и регистрирует его в базе данных,
     либо обновляет существующий трек при апгрейде качества / обнаружении дубликата.
     """
-    supported_exts = {".flac", ".mp3", ".m4a", ".wav", ".ogg"}
+    supported_exts = {".flac", ".mp3", ".m4a", ".wav", ".ogg", ".opus", ".aac"}
     ext = os.path.splitext(file_path)[1].lower()
     if ext not in supported_exts:
         return None
@@ -228,7 +228,7 @@ def scan_single_file(file_path: str, db: Session) -> Optional[Track]:
 
 def scan_directory(music_dir: str, db: Session, batch_size: int = 50) -> int:
     """Рекурсивно сканирует директорию с музыкой и добавляет новые треки в БД с дедупликацией."""
-    supported_exts = {".flac", ".mp3", ".m4a", ".wav", ".ogg"}
+    supported_exts = {".flac", ".mp3", ".m4a", ".wav", ".ogg", ".opus", ".aac"}
     added_count = 0
 
     if not os.path.exists(music_dir):

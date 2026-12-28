@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     PORT: int = 8000
     SERVER_LAN_IP: str | None = os.getenv("SERVER_LAN_IP", None)
     ALLOWED_ORIGINS: str = os.getenv("ALLOWED_ORIGINS", "")
+    TRUST_PROXY_HEADERS: bool = os.getenv("TRUST_PROXY_HEADERS", "false").lower() in ("1", "true", "yes")
+    SESSION_TTL_DAYS: int = int(os.getenv("SESSION_TTL_DAYS", "90"))
 
     # Фоновый Watchdog автообнаружения файлов
     WATCHDOG_ENABLED: bool = True

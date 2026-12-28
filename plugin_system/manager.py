@@ -560,29 +560,29 @@ class PluginManager:
     def can_preview_candidate(self, candidate: Dict[str, Any]) -> bool:
         """
         Проверяет, поддерживает ли плагин кандидата предпрослушивание аудио.
+        Серверные плагины всегда приоритетнее клиентского поля can_preview.
         """
         if not candidate:
             return False
-
-        # Если в кандидате уже явно указано can_preview, уважаем его
-        if "can_preview" in candidate:
-            return bool(candidate["can_preview"])
 
         target_plugin = candidate.get("plugin_name", "")
         target_source = candidate.get("source", "").lower()
 
         # Фоновые и P2P источники не поддерживают прямое потоковое превью
-        if any(kw in target_source for kw in ("p2p", "torrent", "peer")):
+        if any(kw in target_source for kw in ("p2p", "torrent", "peer", "slskd", "soulseek")):
             return False
 
         for p in self.iter_enabled_plugins():
             if _match_plugin(p, target_plugin, target_source):
                 if hasattr(p, "can_preview_candidate"):
                     try:
-                        return p.can_preview_candidate(candidate)
+                        return bool(p.can_preview_candidate(candidate))
                     except Exception as e:
                         print(f"[PluginManager] Ошибка в can_preview_candidate плагина {p.name}: {e}")
-        return candidate.get("can_preview", True)
+
+        if "can_preview" in candidate:
+            return bool(candidate["can_preview"])
+        return True
 
     def get_candidate_preview_headers(self, candidate: Dict[str, Any]) -> Dict[str, str]:
         """

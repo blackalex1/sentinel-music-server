@@ -31,45 +31,44 @@ def run_acme_flow(domain: str, email: str = "", use_staging: bool = False) -> Tu
         if not order_url or not auths or not finalize_url:
             return False, "Не удалось создать заказ в Let's Encrypt", None, None
 
-        auth_url = auths[0]
-        token, chal_url, auth_status = client.get_challenge_details(auth_url)
-        if not token or not chal_url:
-            return False, "Не удалось получить токен проверки HTTP-01", None, None
+        for auth_url in auths:
+            token, chal_url, auth_status = client.get_challenge_details(auth_url)
+            if not token or not chal_url:
+                return False, "Не удалось получить токен проверки HTTP-01", None, None
 
-        if auth_status == "valid":
-            logging.info("[ACME Client] Домен уже верифицирован.")
-        else:
-            # Генерация Key Authorization
-            key_authorization = f"{token}.{client.thumbprint}"
+            if auth_status == "valid":
+                logging.info("[ACME Client] Домен уже верифицирован.")
+            else:
+                key_authorization = f"{token}.{client.thumbprint}"
+                ACME_CHALLENGES[token] = key_authorization
+                logging.info(f"[ACME Client] Опубликован ключ авторизации для токена: {token}")
 
-            # Публикация токена для ответа
-            ACME_CHALLENGES[token] = key_authorization
-            logging.info(f"[ACME Client] Опубликован ключ авторизации для токена: {token}")
+                try:
+                    if not client.trigger_challenge(chal_url):
+                        return False, "Не удалось уведомить ACME о готовности проверки", None, None
 
-            try:
-                # Инициация проверки Let's Encrypt
-                if not client.trigger_challenge(chal_url):
-                    return False, "Не удалось уведомить ACME о готовности проверки", None, None
-
-                # Ожидание проверки
-                success = client.poll_authorization(auth_url)
-                if not success:
-                    return False, "Проверка владения доменом не пройдена. Убедитесь, что DNS домена указывает на внешний IP вашего сервера и открыт порт 80.", None, None
-            finally:
-                ACME_CHALLENGES.pop(token, None)
+                    success = client.poll_authorization(auth_url)
+                    if not success:
+                        return False, "Проверка владения доменом не пройдена. Убедитесь, что DNS домена указывает на внешний IP вашего сервера и открыт порт 80.", None, None
+                finally:
+                    ACME_CHALLENGES.pop(token, None)
 
         # 3. Финализация заказа и генерация ключа домена
         domain_key = ec.generate_private_key(ec.SECP256R1())
-        cert_url = client.finalize_order(finalize_url, domain, domain_key)
+        cert_url = client.finalize_order(finalize_url, domain, domain_key, order_url=order_url)
         if not cert_url:
             return False, "Не удалось завершить заказ и подписать сертификат", None, None
 
-        # 4. Скачивание цепочки сертификатов
-        status, res_json, _ = client._send_request(cert_url, method="GET")
+        # 4. Скачивание цепочки сертификатов (POST-as-GET по RFC 8555)
+        status, res_json, _ = client._sign_and_post(cert_url, None)
+        if status == 405:
+            status, res_json, _ = client._send_request(cert_url, method="GET")
         if status != 200:
             return False, "Не удалось загрузить цепочку сертификатов", None, None
 
         cert_pem = res_json.get("raw")
+        if not cert_pem or not isinstance(cert_pem, str):
+            return False, "Сервер ACME вернул пустую цепочку сертификатов", None, None
         key_pem = domain_key.private_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PrivateFormat.TraditionalOpenSSL,

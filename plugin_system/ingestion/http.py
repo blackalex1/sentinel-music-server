@@ -85,24 +85,35 @@ def download_limited_bytes(
     max_bytes: int = MAX_AUDIO_DOWNLOAD_BYTES,
     min_bytes: int = 100000,
 ) -> Optional[bytes]:
-    """Потоково скачивает ресурс с SSRF-валидацией редиректов и лимитом объема в памяти."""
-    from api.candidates import is_safe_download_url
+    """Потоково скачивает ресурс с SSRF-валидацией редиректов, защитой от DNS rebinding и лимитом объема в памяти."""
+    from api.candidates import (
+        is_safe_download_url,
+        _verify_connected_peer_ip,
+        _strip_cross_origin_headers,
+    )
 
     current_url = url
+    current_headers = dict(headers) if headers else None
     resp = None
     try:
         for _ in range(4):
             if not is_safe_download_url(current_url):
                 return None
-            r = session.get(current_url, headers=headers, stream=True, timeout=timeout, allow_redirects=False)
+            r = session.get(current_url, headers=current_headers, stream=True, timeout=timeout, allow_redirects=False)
             if r is None:
+                return None
+            if not _verify_connected_peer_ip(r):
+                r.close()
                 return None
             if r.status_code in (301, 302, 303, 307, 308):
                 loc = r.headers.get("Location")
                 r.close()
                 if not loc:
                     return None
-                current_url = urllib.parse.urljoin(current_url, loc)
+                next_url = urllib.parse.urljoin(current_url, loc)
+                if current_headers is not None:
+                    current_headers = _strip_cross_origin_headers(current_headers, current_url, next_url)
+                current_url = next_url
                 continue
             resp = r
             break

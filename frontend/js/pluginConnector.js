@@ -9,10 +9,10 @@
  */
 
 import { apiFetch } from './api.js';
-import { API_BASE } from './config.js';
+import { getApiBase } from './config.js';
 import { state } from './core/state.js';
 import { icon } from './core/icons.js';
-import { showToast } from './ui/toast.js';
+import { showToast, escapeHtml } from './ui/toast.js';
 import { showConfirm, showAlert } from './ui/dialogs/notifications.js';
 import { switchView, registerPluginNavigation } from './ui/navigation.js';
 import { playTrack, togglePlay, pauseTrack, resumeTrack } from './player.js';
@@ -130,7 +130,7 @@ export const Sentinel = {
 
         navItem.innerHTML = `
           <span class="nav-icon">${icon(iconName, { size: 18 })}</span>
-          <span class="nav-item-label" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${title}</span>
+          <span class="nav-item-label" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(title)}</span>
           <div class="nav-item-actions">
             <span class="nav-badge" style="display: none;"></span>
             <span class="nav-badge-warning" style="display: none;" title="Внимание">!</span>
@@ -311,7 +311,7 @@ export const Sentinel = {
      * Возвращает базовый URL API сервера.
      */
     getBaseUrl() {
-      return API_BASE;
+      return getApiBase();
     }
   },
 

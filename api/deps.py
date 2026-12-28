@@ -3,7 +3,7 @@ from typing import Optional
 from fastapi import Header, Query, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from core.security import decrypt_encrypted_token, verify_media_token
+from core.security import decrypt_encrypted_token, verify_media_token_claims
 from database.db import get_db
 from database.models import User, SessionToken
 
@@ -12,6 +12,18 @@ def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
     if authorization and authorization.startswith("Bearer "):
         return authorization.split("Bearer ", 1)[1].strip()
     return None
+
+
+def _is_session_expired(session_record: SessionToken) -> bool:
+    expires_at = getattr(session_record, "expires_at", None)
+    if not expires_at:
+        return False
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    if expires_at.tzinfo is not None:
+        expires_cmp = expires_at.astimezone(timezone.utc).replace(tzinfo=None)
+    else:
+        expires_cmp = expires_at
+    return expires_cmp < now_utc
 
 
 def _authenticate_session_token(raw_token: Optional[str], db: Session) -> User:
@@ -41,21 +53,24 @@ def _authenticate_session_token(raw_token: Optional[str], db: Session) -> User:
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if session_record.expires_at:
-        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
-        if session_record.expires_at < now_utc:
-            try:
-                db.delete(session_record)
-                db.commit()
-            except Exception:
-                db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Срок действия токена сессии истек",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+    if _is_session_expired(session_record):
+        try:
+            db.delete(session_record)
+            db.commit()
+        except Exception:
+            db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Срок действия токена сессии истек",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
-    return session_record.user
+    user = session_record.user
+    try:
+        setattr(user, "_session_id", session_record.id)
+    except Exception:
+        pass
+    return user
 
 
 def get_current_user(
@@ -83,8 +98,22 @@ def get_media_user(
         return _authenticate_session_token(bearer, db)
 
     if mt:
-        user_id = verify_media_token(mt)
-        if user_id is not None:
+        claims = verify_media_token_claims(mt)
+        if claims is not None:
+            user_id, session_id = claims
+            if session_id is not None:
+                sess = (
+                    db.query(SessionToken)
+                    .filter(SessionToken.id == session_id, SessionToken.user_id == user_id)
+                    .first()
+                )
+                if not sess or _is_session_expired(sess) or not sess.user:
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Медиа-токен отозван или срок сессии истек",
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+                return sess.user
             user = db.query(User).filter(User.id == user_id).first()
             if user:
                 return user

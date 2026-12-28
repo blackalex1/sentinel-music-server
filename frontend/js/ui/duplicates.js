@@ -229,8 +229,8 @@ function renderDuplicatesGroups(groups) {
               <span class="dup-meta-item">${sizeText}</span>
               ${track.album ? `<span class="dup-meta-item dup-album-name">• ${escapeHtml(track.album)}</span>` : ''}
             </div>
-            <div class="dup-row-path" title="${escapeHtml(track.file_path)}">
-              ${escapeHtml(track.file_path)}
+            <div class="dup-row-path" title="${escapeHtml(track.file_path || track.filename || '')}">
+              ${escapeHtml(track.file_path || track.filename || '')}
             </div>
           </div>
 

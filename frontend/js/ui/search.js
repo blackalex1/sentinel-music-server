@@ -309,9 +309,11 @@ export function setupSearch() {
     filtered.forEach((cand, idx) => {
       const isFlac = cand.format === 'flac' || (cand.version_type && cand.version_type.includes('flac'));
       const badgeClass = isFlac ? 'badge-flac' : 'badge-mp3';
-      const badgeText = isFlac ? 'FLAC Lossless' : `${cand.bitrate || 320} kbps`;
+      const bitrateVal = Number(cand.bitrate);
+      const badgeText = isFlac ? 'FLAC Lossless' : `${Number.isFinite(bitrateVal) && bitrateVal > 0 ? bitrateVal : 320} kbps`;
       const durationText = cand.duration ? ` • ${icon('clock', { size: 13 })} ${escapeHtml(cand.duration)}` : '';
-      const sizeText = cand.size ? ` • ${icon('database', { size: 13 })} ${(cand.size / 1024 / 1024).toFixed(1)} MB` : '';
+      const sizeNum = Number(cand.size);
+      const sizeText = Number.isFinite(sizeNum) && sizeNum > 0 ? ` • ${icon('database', { size: 13 })} ${(sizeNum / 1024 / 1024).toFixed(1)} MB` : '';
       const sourceLabel = cand.source_name || cand.source || 'В сети';
       const canPreview = isCandidatePreviewSupported(cand);
       const isPlaying = canPreview && isCandidatePlaying(cand);
@@ -380,18 +382,21 @@ export function setupSearch() {
         btn.innerHTML = `${icon('loader', { size: 14, className: 'icon-spin' })} <span>Загрузка...</span>`;
 
         try {
-          await downloadCandidate(cand);
-          btn.innerHTML = `${icon('check', { size: 14, className: 'icon-success' })} <span>Скачано</span>`;
+          const dlRes = await downloadCandidate(cand);
+          if (dlRes && dlRes.status === 'queued') {
+            btn.innerHTML = `${icon('clock', { size: 14 })} <span>В очереди</span>`;
+            showToast(dlRes.message || `«${cand.artist} - ${cand.title}» поставлен в очередь загрузки`);
+          } else {
+            btn.innerHTML = `${icon('check', { size: 14, className: 'icon-success' })} <span>Скачано</span>`;
+            showToast(`«${cand.artist} - ${cand.title}» скачан в фонотеку!`);
+            if (dlRes && dlRes.track && dlRes.track.id) {
+              currentLibraryResults.push(dlRes.track);
+              window.dispatchEvent(new CustomEvent('library:reload'));
+            }
+          }
           btn.classList.remove('btn-primary');
           btn.classList.add('btn-secondary');
 
-          showToast(`«${cand.artist} - ${cand.title}» скачан в фонотеку!`);
-
-          currentLibraryResults.push({
-            id: -999,
-            artist: cand.artist,
-            title: cand.title
-          });
           const query = (input.value || '').trim();
           renderSearchTabsBar(query);
         } catch (err) {

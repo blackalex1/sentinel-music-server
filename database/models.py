@@ -50,7 +50,7 @@ class Track(Base):
     @validates("file_path")
     def validate_file_path(self, key, value):
         if value:
-            parts_lower = {p.lower() for p in Path(str(value)).parts}
+            parts_lower = {p.lower() for p in Path(str(value)).parts[:-1]}
             self.is_discovery = "discovery_buffer" in parts_lower
         return value
 

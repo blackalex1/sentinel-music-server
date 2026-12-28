@@ -15,11 +15,11 @@ export function renderDeleteTrackModal() {
         </h3>
         <div class="modal-subtitle">Вы уверены, что хотите удалить этот трек из фонотеки?</div>
 
-        <div id="deleteTrackPreview" style="display: flex; align-items: center; gap: 14px; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 12px; margin-bottom: 20px;">
-          <img id="deleteTrackCover" src="" alt="" style="width: 48px; height: 48px; border-radius: var(--radius-sm); object-fit: cover; background: #222;" />
+        <div id="deleteTrackPreview" style="display: flex; align-items: center; gap: 14px; background: var(--bg-well); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 12px; margin-bottom: 18px;">
+          <img id="deleteTrackCover" src="" alt="" style="width: 48px; height: 48px; border-radius: var(--radius-sm); object-fit: cover; background: var(--bg-subtle); border: 1px solid var(--border-subtle);" />
           <div style="overflow: hidden; flex: 1;">
-            <div id="deleteTrackTitle" style="font-weight: 700; font-size: 0.95rem; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">—</div>
-            <div id="deleteTrackArtist" style="font-size: 0.82rem; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">—</div>
+            <div id="deleteTrackTitle" style="font-weight: 700; font-size: 0.94rem; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">—</div>
+            <div id="deleteTrackArtist" style="font-size: 0.80rem; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">—</div>
           </div>
         </div>
 

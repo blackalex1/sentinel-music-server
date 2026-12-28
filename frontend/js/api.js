@@ -256,6 +256,7 @@ export async function fetchDiscoveryCandidates() {
 export async function importDiscoveryTrack(artist, title) {
   const res = await apiFetch('/api/stream/discovery/import', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ artist, title })
   });
   if (!res.ok) return null;

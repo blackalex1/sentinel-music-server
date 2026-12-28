@@ -398,11 +398,17 @@ if [ "$WATCH_MODE" -eq 1 ]; then
     echo " Ожидание триггера обновления из веб-интерфейса (data/update.trigger)..."
     TRIGGER_FILE="data/update.trigger"
     while true; do
-        if [ -f "$TRIGGER_FILE" ]; then
+        if [ -f "$TRIGGER_FILE" ] || [ "${SENTINEL_UPDATE_PENDING:-0}" -eq 1 ]; then
             echo ""
-            echo -e "⚡ [$(date '+%Y-%m-%d %H:%M:%S')] ${CYAN}Обнаружен триггер обновления из веб-интерфейса!${RESET}"
-            rm -f "$TRIGGER_FILE"
-            pull_updates "main"
+            if [ -f "$TRIGGER_FILE" ]; then
+                echo -e "⚡ [$(date '+%Y-%m-%d %H:%M:%S')] ${CYAN}Обнаружен триггер обновления из веб-интерфейса!${RESET}"
+                rm -f "$TRIGGER_FILE"
+                export SENTINEL_UPDATE_PENDING=1
+                pull_updates "main"
+            else
+                echo -e "⚡ [$(date '+%Y-%m-%d %H:%M:%S')] ${CYAN}Продолжаем отложенную сборку после самообновления update.sh...${RESET}"
+            fi
+            export SENTINEL_UPDATE_PENDING=0
             if command -v docker &> /dev/null; then
                 get_compose_cmd
                 echo "🔨 Сборка обновленного образа (сервер продолжает работать)..."

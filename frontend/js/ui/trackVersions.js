@@ -155,15 +155,15 @@ function renderCandidateList(candidates, filter = 'all') {
         <div class="candidate-header-line">
           <span class="cand-badge badge-source">${escapeHtml(sourceName)}</span>
           <span class="cand-badge ${vBadgeClass}">${escapeHtml(vLabel)}</span>
-          <span class="cand-badge badge-source">${formatStr} ${bitrateStr}</span>
+          <span class="cand-badge badge-source">${escapeHtml(formatStr)} ${escapeHtml(bitrateStr)}</span>
         </div>
         <div class="candidate-title" title="${escapeHtml(cand.title)}">${escapeHtml(cand.title)}</div>
         <div class="candidate-artist">${escapeHtml(cand.artist)}</div>
-        ${durationStr ? `<div class="candidate-meta-line">${icon('clock', { size: 12 })} Длительность: ${durationStr}</div>` : ''}
+        ${durationStr ? `<div class="candidate-meta-line">${icon('clock', { size: 12 })} Длительность: ${escapeHtml(durationStr)}</div>` : ''}
       </div>
       <div class="candidate-actions">
         ${canPreview ? `
-          <button class="${previewBtnClass}" data-candidate-id="${escapeHtml(cand.candidate_id)}">
+          <button class="${previewBtnClass}" data-candidate-id="${escapeHtml(cand.candidate_id || cand.id || '')}">
             ${icon(previewBtnIcon, { size: 13 })} <span>${previewBtnText}</span>
           </button>
         ` : ''}

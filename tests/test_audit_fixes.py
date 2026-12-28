@@ -151,6 +151,13 @@ def test_ssrf_dns_cgnat_redirect_and_cache_override_protection(client, auth_head
     assert is_safe_download_url("https://rebind.nip.io/track.mp3") is False
     monkeypatch.undo()
 
+    # Детерминированный публичный DNS-резолв для начального https://example.com/start.mp3
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))],
+    )
+
     # HTTP redirect to loopback during preview must be blocked
     _register_candidates([{
         "candidate_id": "redir_cand_1",

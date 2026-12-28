@@ -519,7 +519,19 @@ function handleIncomingRemoteCommand(command, payload = {}, setToast = () => {})
       break;
 
     case 'MUTE':
-      toggleMute();
+      if (payload.muted !== undefined || payload.is_muted !== undefined) {
+        const targetMuted = payload.muted !== undefined ? Boolean(payload.muted) : Boolean(payload.is_muted);
+        updateState('isMuted', targetMuted);
+        updateVolumeControlsUI(state.volume, targetMuted);
+        if (!state.selectedRemoteDevice) {
+          try {
+            localStorage.setItem('sentinel_muted', targetMuted ? 'true' : 'false');
+          } catch (_) {}
+          applyLocalAudioGain(state.volume, targetMuted);
+        }
+      } else {
+        toggleMute();
+      }
       break;
 
     case 'PREPARE_TRACK':
@@ -574,6 +586,24 @@ function handleIncomingRemoteCommand(command, payload = {}, setToast = () => {})
         }
       }
       break;
+
+    case 'SET_QUEUE': {
+      if (Array.isArray(payload.queue)) {
+        updateState('queue', payload.queue);
+        if (payload.queue_index !== undefined && payload.queue_index !== null) {
+          updateState('queueIndex', Number(payload.queue_index) || 0);
+        }
+        window.dispatchEvent(new CustomEvent('queue:updated'));
+      }
+      break;
+    }
+
+    case 'START_FLOW': {
+      if (payload.mood) updateState('streamMood', payload.mood);
+      if (payload.discovery_ratio !== undefined) updateState('discoveryRatio', Number(payload.discovery_ratio));
+      window.dispatchEvent(new CustomEvent('stream:remote-start', { detail: payload || {} }));
+      break;
+    }
   }
 }
 
@@ -677,7 +707,7 @@ export async function initServerShuffleQueue(seedTrack) {
   }
 }
 
-export function playTrack(track, queueList = null, isStream = false, autoPlay = true, startPosition = 0, isNavigatingBack = false) {
+export async function playTrack(track, queueList = null, isStream = false, autoPlay = true, startPosition = 0, isNavigatingBack = false) {
   if (!track) return;
 
   // 1. Всегда сохраняем предыдущий трек в историю (если не возвращаемся назад по истории)
@@ -802,6 +832,11 @@ export function playTrack(track, queueList = null, isStream = false, autoPlay = 
   if (track.duration) {
     updateState('duration', track.duration);
   }
+  if (!autoPlay && audio && !audio.paused) {
+    audio.pause();
+  }
+  updateState('isPlaying', Boolean(autoPlay));
+  updatePlayButtonsUI(Boolean(autoPlay));
 
   // Сохраняем историю сессии Потока для защиты от повторов
   if (isStream && track && track.id > 0) {
@@ -812,8 +847,8 @@ export function playTrack(track, queueList = null, isStream = false, autoPlay = 
     }
   }
 
-  if (isMediaTokenStale()) {
-    ensureMediaToken(true);
+  if (getAuthToken() && isMediaTokenStale()) {
+    await ensureMediaToken(true);
   }
   const cid = track.candidate_id || track.candidateId;
   const isPreview = Boolean(
@@ -836,6 +871,9 @@ export function playTrack(track, queueList = null, isStream = false, autoPlay = 
     streamUrl = buildStreamUrl(track.id);
   }
 
+  // Внешние CDN preview_url без ACAO ломаются при audio.crossOrigin = 'anonymous'
+  const isExternalUrl = Boolean(streamUrl && /^https?:\/\//i.test(streamUrl) && !streamUrl.startsWith(getApiBase()));
+  audio.crossOrigin = isExternalUrl ? null : 'anonymous';
   audio.src = streamUrl;
 
   if (startPosition > 0) {
@@ -1149,6 +1187,12 @@ function restoreLocalPlaybackPreferences() {
 export function setVolume(val) {
   const v = Math.max(0, Math.min(1, val));
   updateState('volume', v);
+  if (v > 0 && state.isMuted) {
+    updateState('isMuted', false);
+    if (!state.selectedRemoteDevice) {
+      try { localStorage.setItem('sentinel_muted', 'false'); } catch (_) {}
+    }
+  }
   updateVolumeControlsUI(v, Boolean(state.isMuted));
   if (state.selectedRemoteDevice) {
     emitRemoteCommand(state.selectedRemoteDevice.id, 'SET_VOLUME', { volume: v });

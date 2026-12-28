@@ -205,7 +205,12 @@ def schedule_server_restart(delay_seconds: float = 1.5):
     """
     Планирует безопасный перезапуск сервера в фоновом потоке,
     позволяя текущему HTTP-запросу вернуть успешный ответ клиенту.
+    В Docker контейнер не завершается преждевременно — пересборкой и перезапуском управляет host watch daemon.
     """
+    if is_in_docker():
+        logger.info("[Updater] Docker-окружение: ожидаем пересборки и замены контейнера через data/update.trigger.")
+        return
+
     def _restart_worker():
         time.sleep(delay_seconds)
         logger.info("[Updater] Инициирован перезапуск процесса сервера...")
@@ -215,25 +220,24 @@ def schedule_server_restart(delay_seconds: float = 1.5):
         except Exception:
             pass
 
-        # Если сервер запущен в Docker (restart: unless-stopped) или systemd (Restart=always),
-        # завершение процесса приводит к мгновенному автоматическому перезапуску с новым кодом.
-        # В автономном режиме Windows/Linux пытаемся перезапустить интерпретатор.
         try:
-            if not os.environ.get("DOCKER_CONTAINER"):
-                # Попытка перезапуска текущего процесса
-                executable = sys.executable
-                args = [executable] + sys.argv
-                if os.name == "nt":
-                    # На Windows запускаем новый процесс и корректно завершаем текущий через SIGTERM
-                    subprocess.Popen(args, cwd=SERVER_ROOT)
-                    signal.raise_signal(signal.SIGTERM)
-                    return
-                else:
-                    os.execv(executable, args)
+            executable = sys.executable
+            args = [executable] + sys.argv
+            if os.name == "nt":
+                # На Windows запускаем отложенный спавн после освобождения порта старым процессом
+                import json as _json
+                helper_code = (
+                    "import time, subprocess, sys; time.sleep(1.5); "
+                    f"subprocess.Popen({_json.dumps(args)}, cwd={_json.dumps(SERVER_ROOT)})"
+                )
+                subprocess.Popen([executable, "-c", helper_code], cwd=SERVER_ROOT)
+                signal.raise_signal(signal.SIGTERM)
+                return
+            else:
+                os.execv(executable, args)
         except Exception as e:
-            logger.warning(f"[Updater] Не удалось выполнить os.execv: {e}")
+            logger.warning(f"[Updater] Не удалось выполнить перезапуск процесса: {e}")
 
-        # Корректный сигнал завершения для выполнения lifespan/shutdown обработчиков и перезапуска супервизором / Docker
         signal.raise_signal(signal.SIGTERM)
 
     t = threading.Thread(target=_restart_worker, daemon=True, name="sentinel-updater-restart")

@@ -137,12 +137,13 @@ def get_effective_lan_ip(request: Request | None = None) -> str:
     if configured_ip and configured_ip.strip():
         return configured_ip.strip()
 
-    # 2. Определение из входящего HTTP-запроса пользователя (с валидацией формата хоста)
+    # 2. Определение из входящего HTTP-запроса (X-Forwarded-Host учитывается только при TRUST_PROXY_HEADERS=true)
     if request:
         req_host = None
-        x_forwarded = request.headers.get("x-forwarded-host")
-        if x_forwarded:
-            req_host = x_forwarded.split(",")[0].strip().split(":")[0]
+        if getattr(settings, "TRUST_PROXY_HEADERS", False):
+            x_forwarded = request.headers.get("x-forwarded-host")
+            if x_forwarded:
+                req_host = x_forwarded.split(",")[0].strip().split(":")[0]
         if not req_host:
             host_header = request.headers.get("host")
             if host_header:
@@ -250,15 +251,24 @@ def register_user(
         db.commit()
         db.refresh(user)
 
+    from datetime import timedelta
+    from database.models import utc_now
+    ttl_days = max(1, int(getattr(settings, "SESSION_TTL_DAYS", 90) or 90))
     token_str = generate_session_token()
-    session = SessionToken(token=token_str, user_id=user.id, device_name="Initial Registration")
+    session = SessionToken(
+        token=token_str,
+        user_id=user.id,
+        device_name="Initial Registration",
+        expires_at=utc_now() + timedelta(days=ttl_days),
+    )
     db.add(session)
     db.commit()
+    db.refresh(session)
 
     return {
         "status": "ok",
         "token": token_str,
-        "media_token": create_media_token(user.id),
+        "media_token": create_media_token(user.id, session_id=session.id),
         "username": user.username,
         "is_admin": user.is_admin,
     }
@@ -383,19 +393,24 @@ def login_user(
     # Сбрасываем счетчик неудач при успешном логине
     clear_failed_logins(client_ip)
 
+    from datetime import timedelta
+    from database.models import utc_now
+    ttl_days = max(1, int(getattr(settings, "SESSION_TTL_DAYS", 90) or 90))
     token_str = generate_session_token()
     session = SessionToken(
         token=token_str,
         user_id=user.id,
-        device_name=payload.device_name or "Web / Desktop"
+        device_name=payload.device_name or "Web / Desktop",
+        expires_at=utc_now() + timedelta(days=ttl_days),
     )
     db.add(session)
     db.commit()
+    db.refresh(session)
 
     return {
         "status": "ok",
         "token": token_str,
-        "media_token": create_media_token(user.id),
+        "media_token": create_media_token(user.id, session_id=session.id),
         "username": user.username,
         "is_admin": user.is_admin,
     }
@@ -415,7 +430,7 @@ def get_current_user_profile(current_user: User = Depends(get_current_user)):
         "id": current_user.id,
         "username": current_user.username,
         "is_admin": current_user.is_admin,
-        "media_token": create_media_token(current_user.id),
+        "media_token": create_media_token(current_user.id, session_id=getattr(current_user, "_session_id", None)),
     }
 
 
@@ -423,7 +438,7 @@ def get_current_user_profile(current_user: User = Depends(get_current_user)):
 def issue_media_ticket(current_user: User = Depends(get_current_user)):
     """Выдает короткоживущий подписанный токен с ограниченными правами для тегов <audio> и <img>."""
     return {
-        "media_token": create_media_token(current_user.id),
+        "media_token": create_media_token(current_user.id, session_id=getattr(current_user, "_session_id", None)),
         "expires_in": MEDIA_TOKEN_TTL_SECONDS,
     }
 
@@ -572,18 +587,35 @@ def get_qr_code(
     else:
         server_url = f"{scheme}://{lan_ip}:{port}"
 
+    from datetime import timedelta
+    from database.models import utc_now
+    from api.deps import _is_session_expired
+    ttl_days = max(1, int(getattr(settings, "SESSION_TTL_DAYS", 90) or 90))
+    now_utc = utc_now()
+
     if create_new_session:
         token_str = generate_session_token()
-        session = SessionToken(token=token_str, user_id=current_user.id, device_name=device_name)
+        session = SessionToken(
+            token=token_str,
+            user_id=current_user.id,
+            device_name=device_name,
+            expires_at=now_utc + timedelta(days=ttl_days),
+        )
         db.add(session)
         db.commit()
     else:
-        s = db.query(SessionToken).filter(SessionToken.user_id == current_user.id).first()
+        sessions = db.query(SessionToken).filter(SessionToken.user_id == current_user.id).all()
+        s = next((item for item in sessions if not _is_session_expired(item)), None)
         if s:
             token_str = s.token
         else:
             token_str = generate_session_token()
-            session = SessionToken(token=token_str, user_id=current_user.id, device_name=device_name)
+            session = SessionToken(
+                token=token_str,
+                user_id=current_user.id,
+                device_name=device_name,
+                expires_at=now_utc + timedelta(days=ttl_days),
+            )
             db.add(session)
             db.commit()
 
@@ -622,6 +654,7 @@ def get_qr_code(
 
 @router.get("/qr/image")
 def get_qr_image(
+    request: Request,
     data: str | None = Query(None, description="Строка данных для кодирования в QR-код"),
     host: str | None = Query(None, description="Пользовательский адрес сервера"),
     authorization: str | None = Header(None),
@@ -662,7 +695,10 @@ def get_qr_image(
                 raise HTTPException(status_code=400, detail="Некорректный формат host для QR-кода")
             server_url = host.strip().rstrip("/")
         else:
-            server_url = f"http://{get_local_ip()}:8000"
+            lan_ip = get_effective_lan_ip(request)
+            port = request.url.port or getattr(settings, "PORT", 8000)
+            scheme = request.url.scheme or "http"
+            server_url = f"{scheme}://{lan_ip}:{port}"
         enc_token = create_encrypted_token(
             session_token=session.token,
             username=current_user.username,

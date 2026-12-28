@@ -545,7 +545,7 @@ export async function initRemoteConnect() {
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       isConnecting = false;
       isConnected = false;
       if (pingIntervalTimer) {
@@ -553,6 +553,11 @@ export async function initRemoteConnect() {
         pingIntervalTimer = null;
       }
       updateConnectIndicatorUI(false);
+      // 1008 = ошибка токена / Origin — не входим в бесконечный цикл переподключений
+      if (ev && ev.code === 1008) {
+        console.warn('[Sentinel Connect] Соединение отклонено сервером (1008). Переподключение остановлено.');
+        return;
+      }
       scheduleReconnect();
     };
 

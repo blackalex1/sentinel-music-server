@@ -14,7 +14,7 @@ from watchdog.events import FileSystemEventHandler, FileSystemEvent
 from database.db import SessionLocal
 from streaming.scanner import scan_single_file
 
-SUPPORTED_AUDIO_EXTS = {".flac", ".mp3", ".m4a", ".wav", ".ogg"}
+SUPPORTED_AUDIO_EXTS = {".flac", ".mp3", ".m4a", ".wav", ".ogg", ".opus", ".aac"}
 
 
 class MusicEventHandler(FileSystemEventHandler):
@@ -46,7 +46,7 @@ class MusicEventHandler(FileSystemEventHandler):
             self.watcher.handle_moved_file(event.src_path, dest_path)
         else:
             if not event.is_directory and self._is_audio(event.src_path):
-                self.watcher.handle_deleted_file(event.src_path)
+                self.watcher.queue_deleted_file(event.src_path)
             if not event.is_directory and dest_path and self._is_audio(dest_path):
                 self.watcher.queue_file(dest_path)
 
@@ -236,12 +236,20 @@ class MusicLibraryWatcher:
                             }
                         print(f"[Watchdog] Новый трек проиндексирован: {track.artist} - {track.title}")
 
-                        # Автоматический психоакустический анализ признаков нового трека
-                        try:
-                            from recommendations.analyzer import library_analyzer
-                            library_analyzer.analyze_single_track(track.id, db)
-                        except Exception as ae:
-                            print(f"[Watchdog] Не удалось извлечь аудиохарактеристики: {ae}")
+                        # Асинхронный психоакустический анализ в отдельном потоке (не блокирует индексацию Watchdog)
+                        def _bg_analyze(tid: int, sess_factory=self.session_factory):
+                            try:
+                                from recommendations.analyzer import library_analyzer
+                                with sess_factory() as adb:
+                                    library_analyzer.analyze_single_track(tid, adb)
+                            except Exception as ae:
+                                print(f"[Watchdog] Не удалось извлечь аудиохарактеристики: {ae}")
+                        threading.Thread(
+                            target=_bg_analyze,
+                            args=(track.id,),
+                            daemon=True,
+                            name=f"WatchdogAnalyze_{track.id}",
+                        ).start()
 
                         with self._lock:
                             callbacks_snapshot = list(self._callbacks)

@@ -8,6 +8,8 @@ import time
 import asyncio
 import logging
 import secrets
+import threading
+import urllib.parse
 from typing import Optional, Dict, Any, List, Callable
 from collections import defaultdict
 from pydantic import BaseModel
@@ -18,8 +20,18 @@ from core.config import settings
 from database.db import get_db, SessionLocal
 from database.models import User, SessionToken, UserDevice, Track, UserReaction, utc_now, apply_user_reactions_to_tracks
 from api.deps import get_current_user, _extract_bearer_token, _authenticate_session_token
+from recommendations.embeddings import invalidate_centroid_cache
 
 logger = logging.getLogger("sentinel.remote")
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(float(val))
+    except (ValueError, TypeError):
+        return default
 
 router = APIRouter(prefix="/remote", tags=["Sentinel Connect (Remote Control)"])
 
@@ -47,6 +59,7 @@ class ConnectedDevice:
             "current_track": None,
             "position_ms": 0,
             "duration_ms": 0,
+            "queue_index": 0,
             "queue": [],
             "volume": 1.0,
             "is_muted": False,
@@ -79,8 +92,9 @@ class ConnectedDevice:
             return None
         return {
             "current_track": cur_track,
-            "position_ms": self._state.get("position_ms", 0),
-            "duration_ms": self._state.get("duration_ms", 0),
+            "position_ms": _safe_int(self._state.get("position_ms"), 0),
+            "duration_ms": _safe_int(self._state.get("duration_ms"), 0),
+            "queue_index": _safe_int(self._state.get("queue_index"), 0),
             "queue": self._state.get("queue", []),
             "device_name": self.name,
             "saved_at": time.time(),
@@ -90,7 +104,7 @@ class ConnectedDevice:
         return (
             self._state.get("current_track"),
             bool(self._state.get("is_playing", False)),
-            int(self._state.get("position_ms", 0)),
+            _safe_int(self._state.get("position_ms"), 0),
         )
 
     def update_track_reaction(self, track_id: int, is_liked: bool, is_disliked: bool) -> bool:
@@ -110,18 +124,56 @@ class ConnectedDevice:
                     updated = True
         return updated
 
+    def collect_tracks_for_enrichment(self, new_state: Dict[str, Any]) -> List[int]:
+        """Собирает положительные ID треков из payload для пакетного обогащения реакций вне lock."""
+        tids: set[int] = set()
+        cur_t = new_state.get("current_track")
+        if isinstance(cur_t, dict) and cur_t.get("id") is not None:
+            try:
+                tid = int(cur_t["id"])
+                if tid > 0:
+                    tids.add(tid)
+            except (ValueError, TypeError):
+                pass
+        queue = new_state.get("queue")
+        if isinstance(queue, list):
+            for q_t in queue:
+                if isinstance(q_t, dict) and q_t.get("id") is not None and ("is_liked" not in q_t or q_t["is_liked"] is None):
+                    try:
+                        qid = int(q_t["id"])
+                        if qid > 0:
+                            tids.add(qid)
+                    except (ValueError, TypeError):
+                        pass
+        return list(tids)
+
     def apply_state_update(
         self,
         new_state: Dict[str, Any],
         enrich_fn: Optional[Callable[[Dict[str, Any], int], None]] = None,
         enrich_batch_fn: Optional[Callable[[List[tuple[Dict[str, Any], int]]], None]] = None,
+        prefetched_reactions: Optional[Dict[int, tuple[bool, bool]]] = None,
     ) -> None:
         self._last_seen = time.time()
         for k, v in new_state.items():
             if k in self._state:
-                self._state[k] = v
+                if k in ("position_ms", "duration_ms", "queue_index"):
+                    self._state[k] = _safe_int(v, 0)
+                else:
+                    self._state[k] = v
 
         to_enrich: List[tuple[Dict[str, Any], int]] = []
+
+        def _apply_or_queue(t_dict: Dict[str, Any], tid: int, force_check: bool) -> None:
+            if prefetched_reactions is not None and tid in prefetched_reactions:
+                is_l, is_d = prefetched_reactions[tid]
+                t_dict["is_liked"] = is_l
+                t_dict["is_disliked"] = is_d
+            elif enrich_batch_fn or enrich_fn:
+                to_enrich.append((t_dict, tid))
+            elif force_check:
+                t_dict.setdefault("is_liked", False)
+                t_dict.setdefault("is_disliked", False)
 
         cur_t = self._state.get("current_track")
         if isinstance(cur_t, dict):
@@ -133,8 +185,8 @@ class ConnectedDevice:
                     tid = int(raw_id)
                 except (ValueError, TypeError):
                     tid = None
-                if tid and tid > 0 and (enrich_batch_fn or enrich_fn):
-                    to_enrich.append((cur_t, tid))
+                if tid and tid > 0:
+                    _apply_or_queue(cur_t, tid, True)
                 else:
                     cur_t.setdefault("is_liked", False)
                     cur_t.setdefault("is_disliked", False)
@@ -151,8 +203,8 @@ class ConnectedDevice:
                             qid = int(raw_qid)
                         except (ValueError, TypeError):
                             qid = None
-                        if qid and qid > 0 and ("is_liked" not in q_t or q_t["is_liked"] is None) and (enrich_batch_fn or enrich_fn):
-                            to_enrich.append((q_t, qid))
+                        if qid and qid > 0 and ("is_liked" not in q_t or q_t["is_liked"] is None or (prefetched_reactions and qid in prefetched_reactions)):
+                            _apply_or_queue(q_t, qid, False)
 
         if to_enrich:
             if enrich_batch_fn:
@@ -181,24 +233,27 @@ class RemoteConnectionManager:
         self._last_playback_session: Dict[int, Dict[str, Any]] = {}
         self._party_sessions: Dict[int, Dict[str, Any]] = {}
         self._ws_tickets: Dict[str, tuple[int, float]] = {}
+        self._state_lock = threading.RLock()
         self._lock = asyncio.Lock()
 
     def create_ws_ticket(self, user_id: int, ttl_seconds: float = 60.0) -> str:
         now = time.time()
-        if len(self._ws_tickets) >= 1000:
-            expired = [k for k, (_, exp) in self._ws_tickets.items() if exp < now]
-            for k in expired:
-                self._ws_tickets.pop(k, None)
+        with self._state_lock:
             if len(self._ws_tickets) >= 1000:
-                self._ws_tickets.clear()
-        ticket = secrets.token_urlsafe(32)
-        self._ws_tickets[ticket] = (int(user_id), now + max(10.0, float(ttl_seconds)))
-        return ticket
+                expired = [k for k, (_, exp) in self._ws_tickets.items() if exp < now]
+                for k in expired:
+                    self._ws_tickets.pop(k, None)
+                if len(self._ws_tickets) >= 1000:
+                    self._ws_tickets.clear()
+            ticket = secrets.token_urlsafe(32)
+            self._ws_tickets[ticket] = (int(user_id), now + max(10.0, float(ttl_seconds)))
+            return ticket
 
     def consume_ws_ticket(self, ticket: Optional[str]) -> Optional[int]:
         if not ticket or not isinstance(ticket, str):
             return None
-        entry = self._ws_tickets.pop(ticket.strip(), None)
+        with self._state_lock:
+            entry = self._ws_tickets.pop(ticket.strip(), None)
         if not entry:
             return None
         user_id, expires_at = entry
@@ -207,12 +262,11 @@ class RemoteConnectionManager:
         return user_id
 
     async def connect(self, device: ConnectedDevice):
-        existing: Optional[ConnectedDevice] = None
-        async with self._lock:
+        with self._state_lock:
             existing = self._connections[device.user_id].get(device.device_id)
             self._connections[device.user_id][device.device_id] = device
 
-        # Закрываем старый сокет за пределами блокировки self._lock
+        # Закрываем старый сокет за пределами блокировки
         if existing:
             await existing.close_socket(code=status.WS_1000_NORMAL_CLOSURE)
 
@@ -229,12 +283,10 @@ class RemoteConnectionManager:
         await self.broadcast_devices(device.user_id, exclude_device_id=device.device_id)
 
     async def disconnect(self, user_id: int, device_id: str, websocket: Optional[WebSocket] = None):
-        async with self._lock:
+        with self._state_lock:
             user_devs = self._connections.get(user_id)
             if user_devs and device_id in user_devs:
                 dev = user_devs[device_id]
-                # Защита от race condition: если устройство уже переподключилось с новым сокетом,
-                # закрытие старого соединения не должно сбрасывать активное новое.
                 if websocket is not None and not dev.is_same_socket(websocket):
                     return
 
@@ -253,7 +305,7 @@ class RemoteConnectionManager:
 
     async def disconnect_user(self, user_id: int):
         """Принудительно отключает все активные устройства и очищает сессии пользователя."""
-        async with self._lock:
+        with self._state_lock:
             devs = list(self._connections.pop(user_id, {}).values())
             self._last_playback_session.pop(user_id, None)
             self._party_sessions.pop(user_id, None)
@@ -263,56 +315,60 @@ class RemoteConnectionManager:
 
     def register_device(self, device: ConnectedDevice) -> None:
         """Регистрирует устройство в пуле активных подключений без отправки WebSocket-сообщений."""
-        self._connections[device.user_id][device.device_id] = device
+        with self._state_lock:
+            self._connections[device.user_id][device.device_id] = device
 
     def set_last_playback_session(self, user_id: int, session: Dict[str, Any]) -> None:
         """Сохраняет последнюю сессию воспроизведения пользователя."""
-        self._last_playback_session[user_id] = session
+        with self._state_lock:
+            self._last_playback_session[user_id] = session
 
     def clear_user_data(self, user_id: int) -> None:
         """Очищает подключения и кэш сессии пользователя (без закрытия сокетов)."""
-        self._connections.pop(user_id, None)
-        self._last_playback_session.pop(user_id, None)
-        self._party_sessions.pop(user_id, None)
+        with self._state_lock:
+            self._connections.pop(user_id, None)
+            self._last_playback_session.pop(user_id, None)
+            self._party_sessions.pop(user_id, None)
 
     def get_party_info(self, user_id: int) -> Optional[Dict[str, Any]]:
-        party = self._party_sessions.get(user_id)
-        if not party:
-            return None
-        now = time.time()
-        elapsed_ms = int((now - party["anchor_server_time"]) * 1000) if party["is_playing"] else 0
-        computed_pos_ms = party["anchor_position_ms"] + elapsed_ms
-        if party.get("track") and party["track"].get("duration"):
-            try:
-                dur_ms = int(float(party["track"]["duration"]) * 1000)
-                if dur_ms > 0:
-                    computed_pos_ms = min(computed_pos_ms, dur_ms)
-            except Exception:
-                pass
+        with self._state_lock:
+            party = self._party_sessions.get(user_id)
+            if not party:
+                return None
+            now = time.time()
+            elapsed_ms = int((now - party["anchor_server_time"]) * 1000) if party["is_playing"] else 0
+            computed_pos_ms = _safe_int(party.get("anchor_position_ms"), 0) + elapsed_ms
+            if party.get("track") and isinstance(party["track"], dict) and party["track"].get("duration"):
+                try:
+                    dur_ms = int(float(party["track"]["duration"]) * 1000)
+                    if dur_ms > 0:
+                        computed_pos_ms = min(computed_pos_ms, dur_ms)
+                except Exception:
+                    pass
 
-        user_devs = self._connections.get(user_id, {})
-        members_list = [
-            {
-                "device_id": did,
-                "name": user_devs[did].name if did in user_devs else did,
-                "is_host": did == party["host_device_id"]
+            user_devs = self._connections.get(user_id, {})
+            members_list = [
+                {
+                    "device_id": did,
+                    "name": user_devs[did].name if did in user_devs else did,
+                    "is_host": did == party["host_device_id"]
+                }
+                for did in list(party["members"])
+            ]
+            return {
+                "party_id": party["party_id"],
+                "name": party["name"],
+                "host_device_id": party["host_device_id"],
+                "is_playing": party["is_playing"],
+                "current_track": party["track"],
+                "anchor_position_ms": party["anchor_position_ms"],
+                "anchor_server_time": party["anchor_server_time"],
+                "computed_position_ms": computed_pos_ms,
+                "members": members_list
             }
-            for did in party["members"]
-        ]
-        return {
-            "party_id": party["party_id"],
-            "name": party["name"],
-            "host_device_id": party["host_device_id"],
-            "is_playing": party["is_playing"],
-            "current_track": party["track"],
-            "anchor_position_ms": party["anchor_position_ms"],
-            "anchor_server_time": party["anchor_server_time"],
-            "computed_position_ms": computed_pos_ms,
-            "members": members_list
-        }
 
     async def create_party(self, user_id: int, host_device_id: str, name: Optional[str] = None) -> Dict[str, Any]:
-        async with self._lock:
+        with self._state_lock:
             user_devs = self._connections.get(user_id, {})
             host = user_devs.get(host_device_id)
             cur_track, is_playing, pos_ms = host.get_party_seed() if host else (None, False, 0)
@@ -336,7 +392,7 @@ class RemoteConnectionManager:
         return info
 
     async def join_party(self, user_id: int, device_id: str) -> Optional[Dict[str, Any]]:
-        async with self._lock:
+        with self._state_lock:
             party = self._party_sessions.get(user_id)
             if not party:
                 return None
@@ -347,7 +403,7 @@ class RemoteConnectionManager:
 
     async def leave_party(self, user_id: int, device_id: str) -> bool:
         closed = False
-        async with self._lock:
+        with self._state_lock:
             party = self._party_sessions.get(user_id)
             if not party or device_id not in party["members"]:
                 return False
@@ -369,24 +425,28 @@ class RemoteConnectionManager:
 
     async def broadcast_party_sync(self, user_id: int):
         info = self.get_party_info(user_id)
-        if info:
-            msg = {"type": "party_sync", "party": info}
+        if not info:
+            return
+        msg = {"type": "party_sync", "party": info}
+        with self._state_lock:
             party = self._party_sessions.get(user_id)
-            if party:
-                user_devs = self._connections.get(user_id, {})
-                tasks = [
-                    user_devs[did].send_json(msg)
-                    for did in party["members"] if did in user_devs
-                ]
-                if tasks:
-                    await asyncio.gather(*tasks, return_exceptions=True)
+            if not party:
+                return
+            user_devs = self._connections.get(user_id, {})
+            member_devs = [user_devs[did] for did in list(party["members"]) if did in user_devs]
+        tasks = [dev.send_json(msg) for dev in member_devs]
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def get_last_playback_session(self, user_id: int) -> Optional[Dict[str, Any]]:
-        return self._last_playback_session.get(user_id)
+        with self._state_lock:
+            sess = self._last_playback_session.get(user_id)
+            return dict(sess) if isinstance(sess, dict) else sess
 
     def get_user_devices(self, user_id: int) -> List[Dict[str, Any]]:
-        user_devs = self._connections.get(user_id, {})
-        return [dev.to_dict() for dev in user_devs.values()]
+        with self._state_lock:
+            user_devs = self._connections.get(user_id, {})
+            return [dev.to_dict() for dev in list(user_devs.values())]
 
     async def broadcast_devices(self, user_id: int, exclude_device_id: Optional[str] = None):
         """Отправляет обновленный список устройств всем подключенным клиентам пользователя."""
@@ -397,21 +457,28 @@ class RemoteConnectionManager:
         }
         await self._broadcast_to_user(user_id, msg, exclude_device_id=exclude_device_id)
 
+    def _fetch_reactions_map(self, track_ids: List[int], user_id: Optional[int]) -> Dict[int, tuple[bool, bool]]:
+        """Читает актуальные реакции треков из БД одним SQL-запросом (без удерживания lock)."""
+        clean_ids = list({tid for tid in track_ids if tid and tid > 0})
+        if not clean_ids:
+            return {}
+        reactions_map: Dict[int, tuple[bool, bool]] = {}
+        try:
+            with SessionLocal() as db:
+                tracks = db.query(Track).filter(Track.id.in_(clean_ids)).all()
+                apply_user_reactions_to_tracks(db, tracks, user_id)
+                for tr in tracks:
+                    reactions_map[tr.id] = (bool(tr.is_liked), bool(tr.is_disliked))
+        except Exception as e:
+            logger.debug(f"[Remote] Ошибка пакетного чтения реакций: {e}")
+        return reactions_map
+
     def _enrich_tracks_reactions(self, pairs: List[tuple[Dict[str, Any], int]], user_id: Optional[int] = None) -> None:
         """Пакетно обогащает словари треков актуальным статусом реакций (1 SQL-запрос вместо N+1)."""
         track_ids = list({tid for _, tid in pairs if tid and tid > 0})
         if not track_ids:
             return
-        reactions_map: Dict[int, tuple[bool, bool]] = {}
-        try:
-            with SessionLocal() as db:
-                tracks = db.query(Track).filter(Track.id.in_(track_ids)).all()
-                apply_user_reactions_to_tracks(db, tracks, user_id)
-                for tr in tracks:
-                    reactions_map[tr.id] = (bool(tr.is_liked), bool(tr.is_disliked))
-        except Exception as e:
-            logger.debug(f"[Remote] Ошибка пакетного обогащения реакций: {e}")
-
+        reactions_map = self._fetch_reactions_map(track_ids, user_id)
         for track_dict, tid in pairs:
             if tid in reactions_map:
                 is_l, is_d = reactions_map[tid]
@@ -425,10 +492,48 @@ class RemoteConnectionManager:
         """Обогащает словарь трека актуальным статусом реакций (is_liked, is_disliked) из БД."""
         self._enrich_tracks_reactions([(track_dict, track_id)], user_id=user_id)
 
+    def _persist_user_reaction_sync(self, user_id: int, track_id: int, is_liked: bool, is_disliked: bool) -> None:
+        """Сохраняет реакцию из Sentinel Connect SET_REACTION в БД."""
+        try:
+            with SessionLocal() as db:
+                track = db.query(Track).filter(Track.id == track_id).first()
+                if not track:
+                    return
+                rx = (
+                    db.query(UserReaction)
+                    .filter(UserReaction.user_id == user_id, UserReaction.track_id == track_id)
+                    .first()
+                )
+                if not rx:
+                    rx = UserReaction(user_id=user_id, track_id=track_id, is_liked=bool(is_liked), is_disliked=bool(is_disliked))
+                    db.add(rx)
+                else:
+                    rx.is_liked = bool(is_liked)
+                    rx.is_disliked = bool(is_disliked)
+                db.commit()
+                invalidate_centroid_cache()
+
+                try:
+                    from recommendations.buffer_manager import discovery_buffer_manager
+                    user_row = db.query(User.is_admin).filter(User.id == user_id).first()
+                    is_admin = bool(user_row[0]) if user_row else False
+                    discovery_buffer_manager.handle_user_reaction(
+                        track_id,
+                        is_like=bool(is_liked),
+                        is_disliked=bool(is_disliked),
+                        db=db,
+                        user_id=user_id,
+                        is_admin=is_admin,
+                    )
+                except Exception as be:
+                    logger.debug(f"[Remote] Ошибка буфера при SET_REACTION: {be}")
+        except Exception as e:
+            logger.debug(f"[Remote] Ошибка сохранения SET_REACTION в БД: {e}")
+
     async def sync_track_reaction(self, user_id: int, track_id: int, is_liked: bool, is_disliked: bool):
         """Мгновенно обновляет реакцию в активном треке и очередях всех устройств пользователя."""
         msgs: List[Dict[str, Any]] = []
-        async with self._lock:
+        with self._state_lock:
             user_devs = self._connections.get(user_id, {})
             for dev in list(user_devs.values()):
                 if dev.update_track_reaction(track_id, is_liked, is_disliked):
@@ -445,16 +550,25 @@ class RemoteConnectionManager:
         """Обновляет состояние плеера устройства и транслирует его всем остальным устройствам."""
         party_sync_needed = False
         device_dict = None
-        async with self._lock:
+
+        with self._state_lock:
+            device = self._connections.get(user_id, {}).get(device_id)
+            if not device:
+                return
+            tids_to_fetch = device.collect_tracks_for_enrichment(new_state)
+
+        # Обогащение из БД выполняется строго ВНЕ _state_lock и ВНЕ event loop
+        prefetched_reactions: Dict[int, tuple[bool, bool]] = {}
+        if tids_to_fetch:
+            prefetched_reactions = await asyncio.to_thread(self._fetch_reactions_map, tids_to_fetch, user_id)
+
+        with self._state_lock:
             user_devs = self._connections.get(user_id, {})
             device = user_devs.get(device_id)
             if not device:
                 return
 
-            device.apply_state_update(
-                new_state,
-                enrich_batch_fn=lambda pairs: self._enrich_tracks_reactions(pairs, user_id=user_id),
-            )
+            device.apply_state_update(new_state, prefetched_reactions=prefetched_reactions)
 
             snapshot = device.get_playback_snapshot()
             if snapshot:
@@ -468,7 +582,7 @@ class RemoteConnectionManager:
                 if "is_playing" in new_state:
                     party["is_playing"] = bool(new_state["is_playing"])
                 if "position_ms" in new_state:
-                    party["anchor_position_ms"] = int(new_state["position_ms"])
+                    party["anchor_position_ms"] = _safe_int(new_state.get("position_ms"), party.get("anchor_position_ms", 0))
                 party["anchor_server_time"] = time.time()
                 party_sync_needed = True
 
@@ -499,21 +613,20 @@ class RemoteConnectionManager:
                 t_id = int(payload.get("track_id"))
                 is_l = bool(payload.get("is_liked", False))
                 is_d = bool(payload.get("is_disliked", False))
+                if t_id > 0:
+                    await asyncio.to_thread(self._persist_user_reaction_sync, user_id, t_id, is_l, is_d)
                 await self.sync_track_reaction(user_id, t_id, is_l, is_d)
             except Exception:
                 pass
 
         party_sync_needed = False
         target = None
-        async with self._lock:
+        with self._state_lock:
             party = self._party_sessions.get(user_id)
             if party and (from_device_id == party["host_device_id"] or target_device_id == party["host_device_id"]):
                 party["anchor_server_time"] = time.time()
                 if payload and "position_ms" in payload:
-                    try:
-                        party["anchor_position_ms"] = int(payload["position_ms"])
-                    except Exception:
-                        pass
+                    party["anchor_position_ms"] = _safe_int(payload.get("position_ms"), party.get("anchor_position_ms", 0))
                 if cmd_upper == "PAUSE":
                     party["is_playing"] = False
                 elif cmd_upper in ("PLAY", "PLAY_TRACK"):
@@ -539,10 +652,11 @@ class RemoteConnectionManager:
         return await target.send_json(msg)
 
     async def _broadcast_to_user(self, user_id: int, message: Dict[str, Any], exclude_device_id: Optional[str] = None):
-        user_devs = [
-            dev for dev in list(self._connections.get(user_id, {}).values())
-            if not (exclude_device_id and dev.device_id == exclude_device_id)
-        ]
+        with self._state_lock:
+            user_devs = [
+                dev for dev in list(self._connections.get(user_id, {}).values())
+                if not (exclude_device_id and dev.device_id == exclude_device_id)
+            ]
         if not user_devs:
             return
         tasks = [dev.send_json(message) for dev in user_devs]
@@ -602,7 +716,7 @@ def _is_station_device(device_id: Optional[str], name: Optional[str], device_typ
     did = (device_id or "").lower()
     dname = (name or "").lower()
     dtype = (device_type or "").lower()
-    if dtype == "station" or did.startswith(("station_", "yandex_", "speaker_")):
+    if dtype == "station" or did.startswith(("station_", "yandex_", "speaker_", "sentinel-station")):
         return True
     return any(k in dname for k in ("станц", "station", "яндекс", "alice", "алис", "колонк"))
 
@@ -781,16 +895,25 @@ async def remote_websocket_endpoint(
     clean_device_id = str(device_id).strip()[:128]
     clean_device_name = str(device_name).strip()[:128] or "Устройство"
     clean_device_type = str(device_type).strip()[:32]
-    if clean_device_type not in ("player", "remote", "hybrid"):
+    if clean_device_type not in ("player", "remote", "hybrid", "station"):
         clean_device_type = "hybrid"
 
     origin = websocket.headers.get("origin")
     if origin:
         import re
         cors_origins = settings.get_cors_origins()
-        # Разрешаем локальные IP (включая 100.x Tailscale), localhost, tauri://, *.localhost, а также проверенные CORS-источники
-        is_allowed = (origin in cors_origins) or bool(
-            re.match(r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|100\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|([a-z0-9-]+\.)?localhost)(:\d+)?|(tauri|https?)://([a-z0-9-]+\.)*localhost(:\d+)?)$", origin)
+        req_host = (websocket.headers.get("host") or "").strip().lower()
+        try:
+            origin_netloc = urllib.parse.urlparse(origin).netloc.lower()
+        except Exception:
+            origin_netloc = ""
+        is_same_origin = bool(req_host and origin_netloc and origin_netloc == req_host)
+        is_allowed = (
+            is_same_origin
+            or (origin in cors_origins)
+            or bool(
+                re.match(r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|100\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|([a-z0-9-]+\.)?localhost)(:\d+)?|(tauri|https?)://([a-z0-9-]+\.)*localhost(:\d+)?)$", origin)
+            )
         )
         if not is_allowed:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)

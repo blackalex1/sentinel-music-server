@@ -100,9 +100,9 @@ export function renderPlaylistsGrid(playlists) {
 
   if (validPlaylists.length === 0) {
     container.innerHTML = `
-      <div style="grid-column: 1/-1; text-align: center; color: var(--text-muted); padding: 50px 20px; background: rgba(255,255,255,0.02); border-radius: var(--radius-md); border: 1px dashed rgba(255,255,255,0.08);">
-        <div style="font-size: 1.1rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 8px;">У вас пока нет сохраненных плейлистов</div>
-        <div style="font-size: 0.88rem; color: var(--text-muted); margin-bottom: 16px;">Создавайте собственные подборки и добавляйте любимые треки из коллекции через контекстное меню</div>
+      <div class="playlists-empty-state">
+        <div style="font-size: 1.05rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 8px;">У вас пока нет сохраненных плейлистов</div>
+        <div style="font-size: 0.86rem; color: var(--text-muted); margin-bottom: 16px;">Создавайте собственные подборки и добавляйте любимые треки из коллекции через контекстное меню</div>
         <button class="btn-primary" onclick="window.showPlaylistModal && window.showPlaylistModal()">+ Создать первый плейлист</button>
       </div>
     `;
@@ -112,30 +112,20 @@ export function renderPlaylistsGrid(playlists) {
   container.innerHTML = '';
   validPlaylists.forEach(pl => {
     const card = document.createElement('div');
-    card.style.cssText = `
-      background: var(--bg-card);
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--radius-md);
-      padding: 18px;
-      cursor: pointer;
-      transition: all var(--transition-fast);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    `;
+    card.className = 'playlist-card';
     card.innerHTML = `
-      <div style="width: 100%; aspect-ratio: 1; background: #252525; border-radius: var(--radius-sm); display: flex; align-items: center; justify-content: center; color: var(--primary);">
-        ${icon('music', { size: 36 })}
+      <div class="playlist-card-cover">
+        ${icon('music', { size: 34 })}
       </div>
-      <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 6px;">
-        <div style="font-weight: 700; font-size: 1rem; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;">
+      <div class="playlist-card-header">
+        <div class="playlist-card-title">
           ${escapeHtml(pl.title)}
         </div>
         <button type="button" class="btn-icon btn-rename-playlist" title="Переименовать плейлист" aria-label="Переименовать плейлист" style="padding: 4px; flex-shrink: 0;">
           ${icon('edit', { size: 15 })}
         </button>
       </div>
-      <div style="font-size: 0.8rem; color: var(--text-secondary);">
+      <div class="playlist-card-meta">
         ${pl.track_count} треков
       </div>
     `;
@@ -147,15 +137,6 @@ export function renderPlaylistsGrid(playlists) {
         promptRenamePlaylist(pl);
       });
     }
-
-    card.addEventListener('mouseenter', () => {
-      card.style.background = '#282828';
-      card.style.transform = 'translateY(-4px)';
-    });
-    card.addEventListener('mouseleave', () => {
-      card.style.background = 'var(--bg-card)';
-      card.style.transform = 'none';
-    });
 
     card.addEventListener('click', () => {
       openPlaylistDetails(pl);

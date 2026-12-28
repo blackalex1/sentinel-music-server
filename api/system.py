@@ -60,11 +60,13 @@ def validate_music_directory(music_path: Optional[str]) -> str:
         raise HTTPException(status_code=400, detail="Сканирование корневого диска запрещено")
 
     dangerous_prefixes = [
-        "/etc", "/proc", "/sys", "/dev", "/var", "/run", "/bin", "/sbin", "/lib",
+        "/etc", "/proc", "/sys", "/dev", "/var/run", "/var/log", "/bin", "/sbin", "/lib",
         "/windows", "/system32", "/root", "/boot", "/program files", "/program files (x86)",
         "/recovery"
     ]
-    if clean_no_drive in dangerous_prefixes or any(clean_no_drive.startswith(d + "/") or clean_no_drive == d for d in dangerous_prefixes):
+    if clean_no_drive in ("/var", "/run") or clean_no_drive in dangerous_prefixes or any(
+        clean_no_drive.startswith(d + "/") or clean_no_drive == d for d in dangerous_prefixes
+    ):
         raise HTTPException(status_code=400, detail="Сканирование системных каталогов ОС запрещено")
 
     if norm in DANGEROUS_SYSTEM_PATHS or resolved in DANGEROUS_SYSTEM_PATHS or clean_resolved in DANGEROUS_SYSTEM_PATHS:

@@ -10,7 +10,7 @@ export function renderQrConnectModal() {
       <div class="modal-card" style="max-width: 480px; text-align: center;">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 4px;">
           <div style="display: flex; align-items: center; gap: 10px; text-align: left;">
-            <div style="width: 36px; height: 36px; border-radius: 10px; background: rgba(138, 43, 226, 0.2); display: flex; align-items: center; justify-content: center; color: #8a2be2;">
+            <div style="width: 36px; height: 36px; border-radius: var(--radius-sm); background: var(--badge-info-bg); border: 1px solid var(--badge-info-border); display: flex; align-items: center; justify-content: center; color: var(--badge-info-text);">
               ${icon('qr', { size: 20 })}
             </div>
             <div>
@@ -27,8 +27,8 @@ export function renderQrConnectModal() {
         <div style="position: relative; margin: 18px auto 14px; width: 230px; height: 230px; background: #ffffff; border-radius: 16px; padding: 12px; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35); display: flex; align-items: center; justify-content: center;">
           <img id="qrCodeImg" src="" alt="QR-код подключения" style="width: 100%; height: 100%; object-fit: contain; display: none;">
           <div id="qrLoadingSpinner" style="display: flex; flex-direction: column; align-items: center; gap: 8px; color: #333333;">
-            <div class="spinner" style="width: 28px; height: 28px; border-width: 3px; border-color: #8a2be2; border-top-color: transparent;"></div>
-            <span style="font-size: 0.78rem; font-weight: 600; color: #666666;">Генерация кода...</span>
+            <div class="spinner" style="width: 28px; height: 28px; border-width: 3px; border-style: solid; border-color: var(--primary); border-top-color: transparent; border-radius: 50%; animation: iconSpin 0.8s linear infinite;"></div>
+            <span style="font-size: 0.78rem; font-weight: 600; color: #475569;">Генерация кода...</span>
           </div>
         </div>
 
@@ -49,11 +49,11 @@ export function renderQrConnectModal() {
               ${icon('copy', { size: 13 })} <span id="btnCopyQrPayloadText">Копировать</span>
             </button>
           </div>
-          <input type="text" id="qrPayloadInput" readonly class="form-input" style="padding: 8px 12px; font-size: 0.78rem; font-family: monospace; background: rgba(0, 0, 0, 0.45); color: #e2e8f0; border: 1px solid rgba(139, 92, 246, 0.25); cursor: pointer; text-overflow: ellipsis;" title="Нажмите, чтобы скопировать">
+          <input type="text" id="qrPayloadInput" readonly class="form-input" style="padding: 8px 12px; font-size: 0.78rem; font-family: var(--font-mono); background: var(--bg-input); color: var(--text-primary); border: 1px solid var(--border-highlight); cursor: pointer; text-overflow: ellipsis;" title="Нажмите, чтобы скопировать">
         </div>
 
         <!-- Инструкция -->
-        <div style="background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 10px; padding: 10px 14px; text-align: left; font-size: 0.76rem; color: var(--text-muted); margin-bottom: 16px; line-height: 1.4;">
+        <div style="background: var(--bg-well); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 10px 14px; text-align: left; font-size: 0.76rem; color: var(--text-muted); margin-bottom: 16px; line-height: 1.4;">
           <div>1. Откройте приложение <strong>Sentinel Music</strong> на Android.</div>
           <div>2. Нажмите <strong>«Вход по QR-коду / Токену»</strong> на экране авторизации.</div>
           <div>3. Вставьте строку сопряжения или отсканируйте камерой.</div>

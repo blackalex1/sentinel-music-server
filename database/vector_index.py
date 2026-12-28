@@ -45,6 +45,10 @@ def init_vector_index(engine: Engine):
             )
             conn.commit()
         except Exception as ie:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
             print(f"[VectorIndex] Инициализация HNSW индекса: {ie}")
 
         # Синхронизация треков, у которых есть embedding_json, но не заполнен embedding_vec

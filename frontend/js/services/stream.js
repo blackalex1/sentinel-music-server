@@ -245,10 +245,10 @@ export async function loadNextStreamTrack() {
     const recentIds = Array.isArray(state.recentStreamIds) ? state.recentStreamIds : [];
     const consecutiveArtist = state.currentTrack ? state.currentTrack.artist : null;
 
-    // Вычисляем сколько раз подряд играл этот артист
+    // Вычисляем сколько раз подряд играл этот артист (новые треки в начале массива history)
     let consecutiveCount = 1;
     if (state.history && state.history.length > 0 && consecutiveArtist) {
-      for (let i = state.history.length - 1; i >= 0; i--) {
+      for (let i = 0; i < state.history.length; i++) {
         if (state.history[i].artist === consecutiveArtist) {
           consecutiveCount++;
         } else {
@@ -358,10 +358,16 @@ export async function initAnalyticsWidget() {
       btnStart.disabled = true;
       btnStart.innerHTML = `${icon('loader', { size: 14, className: 'icon-spin' })} Запуск...`;
       try {
-        await startAnalytics();
-        window.dispatchEvent(new CustomEvent('app:toast', {
-          detail: 'Психоакустический анализ фонотеки запущен в фоне'
-        }));
+        const startRes = await startAnalytics();
+        if (startRes) {
+          window.dispatchEvent(new CustomEvent('app:toast', {
+            detail: 'Психоакустический анализ фонотеки запущен в фоне'
+          }));
+        } else {
+          window.dispatchEvent(new CustomEvent('app:toast', {
+            detail: { message: 'Недостаточно прав или не удалось запустить анализ', icon: 'alert' }
+          }));
+        }
         await pollAnalyticsStatus();
       } catch (err) {
         console.error('Ошибка старта аналитики:', err);
@@ -407,12 +413,12 @@ function updateAnalyticsUI(data) {
 
   if (statusEl) {
     if (data.is_running) {
-      const curr = data.current_track ? ` <span style="color: var(--text-secondary); font-size: 0.8rem; font-weight: normal;">• ${data.current_track}</span>` : '';
-      statusEl.innerHTML = `<span class="analytics-live-badge"><span class="pulse-dot"></span> АНАЛИЗ</span> &nbsp; ${data.analyzed_tracks} / ${data.total_tracks} (${data.progress_percent}%)${curr}`;
+      const curr = data.current_track ? ` <span style="color: var(--text-secondary); font-size: 0.8rem; font-weight: normal;">• ${escapeHtml(data.current_track)}</span>` : '';
+      statusEl.innerHTML = `<span class="analytics-live-badge"><span class="pulse-dot"></span> АНАЛИЗ</span> &nbsp; ${Number(data.analyzed_tracks) || 0} / ${Number(data.total_tracks) || 0} (${Number(data.progress_percent) || 0}%)${curr}`;
     } else if (data.unanalyzed_tracks > 0) {
-      statusEl.innerHTML = `Размечено: <strong>${data.analyzed_tracks} / ${data.total_tracks}</strong> (${data.progress_percent}%) • Не размечено: ${data.unanalyzed_tracks}`;
+      statusEl.innerHTML = `Размечено: <strong>${Number(data.analyzed_tracks) || 0} / ${Number(data.total_tracks) || 0}</strong> (${Number(data.progress_percent) || 0}%) • Не размечено: ${Number(data.unanalyzed_tracks) || 0}`;
     } else {
-      statusEl.innerHTML = `${icon('check', { size: 15, className: 'icon-success' })} <strong>Фонотека полностью проанализирована:</strong> ${data.total_tracks} треков (100%)`;
+      statusEl.innerHTML = `${icon('check', { size: 15, className: 'icon-success' })} <strong>Фонотека полностью проанализирована:</strong> ${Number(data.total_tracks) || 0} треков (100%)`;
     }
   }
 

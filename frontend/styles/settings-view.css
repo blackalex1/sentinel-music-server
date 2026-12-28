@@ -1,42 +1,46 @@
-/* Стили для полноценного экрана настроек (Settings View) */
+/* Sentinel Design System — Экран настроек и переключатель тем (Obsidian Glass) */
 
 .settings-screen-container {
-  padding: 32px;
-  max-width: 1200px;
+  padding: 8px 6px 28px;
+  max-width: 1180px;
   margin: 0 auto;
   color: var(--text-primary);
 }
 
 .settings-screen-header {
-  margin-bottom: 28px;
+  margin-bottom: 20px;
 }
 
 .settings-screen-title {
-  font-size: 24px;
+  font-size: 1.45rem;
   font-weight: 700;
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: 0 0 6px 0;
+  margin: 0 0 4px 0;
+  letter-spacing: var(--tracking-tight);
 }
 
 .settings-screen-subtitle {
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: 0.86rem;
 }
 
 /* Сетка карточек */
 .settings-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
-  gap: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 16px;
 }
 
 .settings-card {
-  background: var(--bg-card, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.08));
-  border-radius: 14px;
-  padding: 24px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card), var(--glass-highlight);
+  padding: 20px 22px;
   display: flex;
   flex-direction: column;
 }
@@ -48,28 +52,38 @@
 .settings-card-header {
   display: flex;
   align-items: flex-start;
+  justify-content: space-between;
   gap: 12px;
-  margin-bottom: 20px;
+  margin-bottom: 16px;
+}
+
+.settings-card-header-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
 }
 
 .settings-card-icon {
-  background: rgba(255, 255, 255, 0.06);
-  border-radius: 10px;
+  background: var(--badge-info-bg);
+  border: 1px solid var(--badge-info-border);
+  border-radius: var(--radius-sm);
   padding: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--primary, #6366f1);
+  color: var(--badge-info-text);
+  flex-shrink: 0;
 }
 
 .settings-card-title {
-  font-size: 16px;
+  font-size: 0.98rem;
   font-weight: 600;
-  margin: 0 0 4px 0;
+  margin: 0 0 3px 0;
+  color: var(--text-primary);
 }
 
 .settings-card-desc {
-  font-size: 13px;
+  font-size: 0.80rem;
   color: var(--text-muted);
   line-height: 1.4;
 }
@@ -80,16 +94,197 @@
   flex-wrap: wrap;
 }
 
+/* Переключатель тем (Obsidian Glass, Cosmic Cyberpunk, Minimal Blueprint, Light Clean) */
+.theme-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: var(--radius-xs);
+  background: var(--badge-info-bg);
+  border: 1px solid var(--badge-info-border);
+  color: var(--badge-info-text);
+  font-family: var(--font-mono);
+  font-size: 0.70rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.theme-selector-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1120px) {
+  .theme-selector-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.theme-option-card {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-well);
+  border: 1px solid var(--border-color);
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.theme-option-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-card-hover);
+}
+
+.theme-option-card[data-state="active"] {
+  border-color: var(--primary);
+  background: var(--primary-tint);
+  box-shadow: 0 0 0 1px var(--primary), 0 6px 18px var(--primary-glow);
+}
+
+.theme-option-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.theme-option-swatches {
+  display: inline-flex;
+  align-items: center;
+}
+
+.theme-swatch-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  margin-left: -4px;
+}
+
+.theme-swatch-dot:first-child {
+  margin-left: 0;
+}
+
+.theme-option-pill {
+  font-size: 0.66rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.theme-option-card[data-state="active"] .theme-option-pill {
+  background: var(--badge-success-bg);
+  border-color: var(--badge-success-border);
+  color: var(--badge-success-text);
+}
+
+.theme-option-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.theme-option-name {
+  font-size: 0.90rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.theme-option-id {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--text-dim);
+}
+
+.theme-option-desc {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+/* Встроенный блок версии/обновления */
+.settings-update-box {
+  background: var(--bg-well);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+}
+
+.settings-update-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.settings-update-version {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.settings-update-version span {
+  color: var(--primary-hover);
+  font-family: var(--font-mono);
+}
+
+.settings-update-status {
+  font-size: 0.80rem;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+.settings-update-notes {
+  display: none;
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  max-height: 100px;
+  overflow-y: auto;
+}
+
+/* Форма добавления пользователя */
+.settings-create-user-form {
+  display: none;
+  background: var(--bg-well);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
 /* Баннер статуса SSL */
 .ssl-status-banner {
   display: flex;
   align-items: center;
   gap: 10px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.08));
-  border-radius: 10px;
-  padding: 12px 16px;
-  font-size: 13px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  font-size: 0.82rem;
   color: var(--text-primary);
 }
 
@@ -97,7 +292,7 @@
 .settings-users-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   max-height: 280px;
   overflow-y: auto;
 }
@@ -106,22 +301,29 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 10px 14px;
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px solid rgba(255, 255, 255, 0.05);
-  border-radius: 8px;
-  transition: background 0.2s ease;
+  padding: 9px 12px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  transition: background var(--transition-fast);
 }
 
 .settings-user-row:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--bg-subtle-hover);
 }
 
 .settings-user-badge-admin {
-  font-size: 11px;
-  background: rgba(99, 102, 241, 0.2);
-  color: #818cf8;
-  padding: 2px 8px;
-  border-radius: 4px;
+  font-size: 0.68rem;
+  background: var(--badge-info-bg);
+  color: var(--badge-info-text);
+  border: 1px solid var(--badge-info-border);
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
   font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
 }

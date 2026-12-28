@@ -1,19 +1,23 @@
-/* Sentinel Design System — Боковая панель навигации */
+/* Sentinel Design System — Боковая панель навигации (Obsidian Glass) */
 .sidebar {
-  width: 280px;
+  width: var(--sidebar-width);
+  flex-shrink: 0;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border-color);
   backdrop-filter: var(--blur-modal);
   -webkit-backdrop-filter: var(--blur-modal);
+  box-shadow: var(--glass-highlight);
   display: flex;
   flex-direction: column;
-  padding: 28px 18px 20px;
+  padding: 16px 12px 14px;
   user-select: none;
   position: relative;
   z-index: 10;
+  transition: width 0.2s ease, background-color 0.22s ease, border-color 0.22s ease;
 }
 
-.sidebar::before {
+/* Деликатный вертикальный блик только в Cyberpunk-теме */
+:root[data-theme="cyberpunk-dark"] .sidebar::before {
   content: '';
   position: absolute;
   top: 0;
@@ -29,64 +33,78 @@
 .brand-logo {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 10px 32px;
+  gap: 10px;
+  padding: 4px 8px 16px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
   cursor: pointer;
 }
 
 .brand-logo-img {
-  width: 38px;
-  height: 38px;
-  border-radius: 9px;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
   object-fit: cover;
-  filter: drop-shadow(0 2px 10px rgba(124, 58, 237, 0.45));
+  filter: drop-shadow(0 2px 8px var(--primary-glow));
   transition: transform var(--transition-elastic);
+  flex-shrink: 0;
 }
 
 .brand-logo:hover .brand-logo-img {
-  transform: rotate(12deg) scale(1.08);
+  transform: rotate(10deg) scale(1.06);
 }
 
 .brand-title {
-  font-size: 1.25rem;
+  font-size: 1.08rem;
   font-weight: 800;
-  letter-spacing: 0.5px;
-  background: linear-gradient(
-    90deg,
-    #ffffff 0%,
-    #c084fc 40%,
-    #38bdf8 100%
-  );
+  letter-spacing: 0.2px;
+  line-height: 1.2;
+  background: var(--title-gradient);
   color: transparent !important;
   -webkit-background-clip: text !important;
   background-clip: text !important;
   -webkit-text-fill-color: transparent !important;
-  filter: drop-shadow(0 0 12px rgba(139, 92, 246, 0.4));
   display: inline-block;
+  white-space: nowrap;
 }
 
 .brand-title span {
   font-weight: 700;
 }
 
+/* Секции навигационного меню */
+.nav-section-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+  padding: 10px 10px 4px;
+}
+
+.nav-section-label:first-child {
+  padding-top: 2px;
+}
+
 /* Навигационное меню */
 .nav-group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 3px;
 }
 
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 12px 16px;
-  border-radius: var(--radius-md);
-  color: var(--text-secondary);
-  font-size: 0.93rem;
-  font-weight: 600;
+  gap: 10px;
+  min-height: 36px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: 0.87rem;
+  font-weight: 500;
   cursor: pointer;
-  transition: all var(--transition-fast);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
   text-decoration: none;
   position: relative;
   letter-spacing: var(--tracking-tight);
@@ -95,48 +113,65 @@
 
 .nav-item:hover {
   color: var(--text-primary);
-  background-color: rgba(255, 255, 255, 0.04);
-  border-color: var(--border-subtle);
-  transform: translateX(2px);
+  background-color: var(--bg-subtle);
+  border-color: transparent;
 }
 
 .nav-item.active {
-  color: #ffffff;
-  background: rgba(139, 92, 246, 0.16);
-  border: 1px solid var(--border-highlight);
-  box-shadow: 0 0 16px rgba(139, 92, 246, 0.22);
-  font-weight: 700;
+  color: var(--text-primary);
+  background: var(--bg-active-nav);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--glass-highlight);
+  font-weight: 600;
+}
+
+.nav-item.active::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--primary);
 }
 
 .nav-icon {
-  font-size: 1.15rem;
-  width: 22px;
-  text-align: center;
-  filter: drop-shadow(0 0 8px rgba(139, 92, 246, 0.25));
+  font-size: 1rem;
+  width: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: inherit;
+}
+
+.nav-item.active .nav-icon {
+  color: var(--primary-hover);
 }
 
 .nav-badge {
   margin-left: auto;
-  font-size: 0.70rem;
+  font-size: 0.66rem;
   font-weight: 700;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: var(--radius-pill);
-  background: rgba(139, 92, 246, 0.18);
-  color: var(--primary-hover);
-  border: 1px solid rgba(139, 92, 246, 0.3);
-  letter-spacing: 0.5px;
+  background: var(--badge-info-bg);
+  color: var(--badge-info-text);
+  border: 1px solid var(--badge-info-border);
+  letter-spacing: 0.4px;
 }
 
 .nav-item.active .nav-badge {
   background: var(--primary);
-  color: #ffffff;
-  box-shadow: 0 0 10px var(--primary-glow);
+  color: var(--text-on-accent);
+  border-color: transparent;
 }
 
 .sidebar-divider {
   height: 1px;
-  background: linear-gradient(90deg, transparent, var(--border-color), transparent);
-  margin: 22px 8px;
+  background: var(--border-subtle);
+  margin: 14px 6px;
 }
 
 /* Секция плейлистов */
@@ -144,35 +179,32 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 4px 12px 10px;
-  font-size: 0.75rem;
-  font-weight: 700;
+  padding: 2px 10px 8px;
+  font-size: 10px;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 1.2px;
-  color: var(--text-muted);
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
 }
 
 .btn-add-playlist {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
+  color: var(--text-muted);
   cursor: pointer;
-  font-size: 1.1rem;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   border-radius: var(--radius-sm);
   transition: all var(--transition-fast);
 }
 
 .btn-add-playlist:hover {
-  color: #fff;
+  color: var(--text-on-accent);
   background: var(--primary);
   border-color: var(--primary);
-  box-shadow: 0 0 12px var(--primary-glow);
-  transform: scale(1.05);
 }
 
 .sidebar-playlists-list {
@@ -180,7 +212,7 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .playlist-nav-item {
@@ -188,9 +220,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 9px 10px 9px 14px;
-  font-size: 0.88rem;
-  color: var(--text-secondary);
+  padding: 7px 8px 7px 10px;
+  font-size: 0.84rem;
+  color: var(--text-muted);
   border-radius: var(--radius-sm);
   cursor: pointer;
   letter-spacing: var(--tracking-tight);
@@ -226,43 +258,49 @@
 
 .playlist-nav-item:hover {
   color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.035);
-  border-color: var(--border-subtle);
+  background: var(--bg-subtle);
 }
 
 .playlist-nav-item.active {
-  color: var(--accent-cyan);
+  color: var(--primary-hover);
   font-weight: 600;
-  background: rgba(6, 182, 212, 0.12);
-  border-color: var(--border-cyan);
-  box-shadow: 0 0 12px var(--accent-cyan-glow);
+  background: var(--primary-tint);
+  border-color: var(--border-highlight);
 }
 
 /* Футер сайдбара с индикатором Watchdog */
 .sidebar-footer {
   margin-top: auto;
-  padding-top: 16px;
-  border-top: 1px solid var(--border-color);
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .watcher-status-pill {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 14px;
-  background: rgba(16, 185, 129, 0.08);
-  border: 1px solid rgba(16, 185, 129, 0.22);
-  border-radius: var(--radius-pill);
-  font-size: 0.78rem;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--badge-success-bg);
+  border: 1px solid var(--badge-success-border);
+  border-radius: var(--radius-sm);
+  font-size: 0.74rem;
   font-weight: 600;
-  color: var(--accent-green);
+  color: var(--badge-success-text);
   letter-spacing: var(--tracking-tight);
 }
 
 .status-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--accent-green);
-  box-shadow: 0 0 10px var(--accent-green);
+  box-shadow: 0 0 8px var(--accent-green-glow);
+  flex-shrink: 0;
+}
+
+@media (max-width: 960px) {
+  .sidebar {
+    width: 212px;
+    padding: 12px 10px;
+  }
 }

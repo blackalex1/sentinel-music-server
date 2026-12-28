@@ -1,4 +1,4 @@
-/* Sentinel Design System — Модуль модального окна загрузки файлов (Upload Modal) */
+/* Sentinel Design System — Модальное окно загрузки файлов (Obsidian Glass) */
 
 .upload-modal-card {
   max-width: 540px;
@@ -12,12 +12,12 @@
 }
 
 .upload-drop-zone {
-  border: 2px dashed rgba(139, 92, 246, 0.4);
-  border-radius: var(--radius-lg);
-  padding: 30px 20px;
+  border: 1.5px dashed var(--border-highlight);
+  border-radius: var(--radius-md);
+  padding: 28px 18px;
   text-align: center;
   cursor: pointer;
-  background: rgba(139, 92, 246, 0.04);
+  background: var(--primary-tint);
   transition: all var(--transition-fast);
   user-select: none;
 }
@@ -25,34 +25,33 @@
 .upload-drop-zone:hover,
 .upload-drop-zone.dragover {
   border-color: var(--primary);
-  background: rgba(139, 92, 246, 0.12);
-  box-shadow: 0 0 24px var(--primary-glow);
-  transform: scale(1.01);
+  background: var(--primary-tint-strong);
+  box-shadow: 0 0 20px var(--primary-glow);
 }
 
 .upload-drop-icon {
   display: flex;
   justify-content: center;
   align-items: center;
-  margin-bottom: 12px;
-  color: var(--primary);
+  margin-bottom: 10px;
+  color: var(--primary-hover);
 }
 
 .upload-drop-text {
   font-weight: 700;
-  font-size: 1rem;
+  font-size: 0.96rem;
   color: var(--text-primary);
   letter-spacing: var(--tracking-tight);
 }
 
 .upload-drop-subtext {
-  font-size: 0.85rem;
+  font-size: 0.82rem;
   color: var(--text-secondary);
   margin-top: 4px;
 }
 
 .upload-browse-btn {
-  color: var(--primary);
+  color: var(--primary-hover);
   font-weight: 600;
   text-decoration: underline;
   cursor: pointer;
@@ -60,19 +59,20 @@
 
 .upload-formats-badge {
   display: inline-block;
-  margin-top: 12px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.8px;
+  margin-top: 10px;
+  font-size: 0.70rem;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  letter-spacing: 0.5px;
   color: var(--text-muted);
-  background: rgba(255, 255, 255, 0.06);
-  padding: 4px 10px;
-  border-radius: var(--radius-pill);
+  background: var(--bg-well);
+  padding: 3px 9px;
+  border-radius: var(--radius-xs);
   border: 1px solid var(--border-subtle);
 }
 
 .upload-selected-section {
-  margin-top: 16px;
+  margin-top: 14px;
 }
 
 .upload-selected-header {
@@ -83,18 +83,18 @@
 }
 
 .upload-selected-title {
-  font-size: 0.82rem;
-  font-weight: 700;
+  font-size: 0.76rem;
+  font-weight: 600;
   color: var(--text-secondary);
   text-transform: uppercase;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.06em;
 }
 
 .upload-btn-clear {
   background: none;
   border: none;
   color: var(--accent-rose);
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   cursor: pointer;
   font-weight: 600;
   transition: opacity var(--transition-fast);
@@ -118,15 +118,15 @@
   align-items: center;
   justify-content: space-between;
   padding: 8px 12px;
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--bg-well);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  font-size: 0.86rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.84rem;
   transition: background var(--transition-fast);
 }
 
 .upload-file-item:hover {
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--bg-card-hover);
 }
 
 .upload-file-info {
@@ -147,7 +147,8 @@
 }
 
 .upload-file-size {
-  font-size: 0.76rem;
+  font-size: 0.74rem;
+  font-family: var(--font-mono);
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -157,9 +158,9 @@
   border: none;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   padding: 4px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xs);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -171,7 +172,7 @@
 }
 
 .upload-progress-section {
-  margin-top: 16px;
+  margin-top: 14px;
 }
 
 .upload-progress-header {
@@ -179,13 +180,13 @@
   justify-content: space-between;
   align-items: center;
   margin-bottom: 6px;
-  font-size: 0.84rem;
+  font-size: 0.82rem;
 }
 
 .upload-progress-track {
   width: 100%;
-  height: 8px;
-  background: rgba(255, 255, 255, 0.08);
+  height: 6px;
+  background: var(--bg-subtle);
   border-radius: var(--radius-pill);
   overflow: hidden;
 }
@@ -195,5 +196,4 @@
   background: var(--primary-gradient);
   border-radius: var(--radius-pill);
   transition: width 0.15s ease;
-  box-shadow: 0 0 10px var(--primary-glow);
 }

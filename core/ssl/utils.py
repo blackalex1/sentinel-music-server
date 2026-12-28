@@ -2,11 +2,20 @@ import os
 import shutil
 import logging
 from pathlib import Path
-from core.config import settings
+from core.config import settings, get_data_dir
 from core.ssl.flow import run_acme_flow
 
-SSL_CERT_PATH = Path(settings.DATA_DIR) / "cert.pem"
-SSL_KEY_PATH = Path(settings.DATA_DIR) / "key.pem"
+_DEFAULT_SSL_CERT_PATH = Path(settings.DATA_DIR) / "cert.pem"
+_DEFAULT_SSL_KEY_PATH = Path(settings.DATA_DIR) / "key.pem"
+SSL_CERT_PATH = _DEFAULT_SSL_CERT_PATH
+SSL_KEY_PATH = _DEFAULT_SSL_KEY_PATH
+
+
+def _ssl_paths() -> tuple[Path, Path]:
+    base = Path(get_data_dir())
+    cert_p = SSL_CERT_PATH if SSL_CERT_PATH != _DEFAULT_SSL_CERT_PATH else (base / "cert.pem")
+    key_p = SSL_KEY_PATH if SSL_KEY_PATH != _DEFAULT_SSL_KEY_PATH else (base / "key.pem")
+    return Path(cert_p), Path(key_p)
 
 
 def generate_self_signed_cert(domain: str = "localhost") -> tuple[bool, str]:
@@ -52,26 +61,29 @@ def generate_self_signed_cert(domain: str = "localhost") -> tuple[bool, str]:
             .sign(key, hashes.SHA256())
         )
 
-        SSL_CERT_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp_key = SSL_KEY_PATH.with_suffix(".key.tmp")
-        tmp_cert = SSL_CERT_PATH.with_suffix(".cert.tmp")
+        cert_path, key_path = _ssl_paths()
+        cert_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_key = key_path.with_suffix(".key.tmp")
+        tmp_cert = cert_path.with_suffix(".cert.tmp")
         with open(tmp_key, "wb") as f:
             f.write(key.private_bytes(
                 encoding=serialization.Encoding.PEM,
                 format=serialization.PrivateFormat.TraditionalOpenSSL,
                 encryption_algorithm=serialization.NoEncryption()
             ))
-        with open(tmp_cert, "wb") as f:
-            f.write(cert.public_bytes(serialization.Encoding.PEM))
-
-        os.replace(tmp_key, SSL_KEY_PATH)
-        os.replace(tmp_cert, SSL_CERT_PATH)
-
         try:
-            os.chmod(SSL_CERT_PATH, 0o644)
-            os.chmod(SSL_KEY_PATH, 0o600)
+            os.chmod(tmp_key, 0o600)
         except Exception:
             pass
+        with open(tmp_cert, "wb") as f:
+            f.write(cert.public_bytes(serialization.Encoding.PEM))
+        try:
+            os.chmod(tmp_cert, 0o644)
+        except Exception:
+            pass
+
+        os.replace(tmp_key, key_path)
+        os.replace(tmp_cert, cert_path)
 
         return True, "Самоподписанный сертификат успешно создан."
     except Exception as e:
@@ -85,25 +97,28 @@ def request_ssl_cert(domain: str, email: str = "") -> tuple[bool, str]:
     """
     try:
         success, msg, cert_pem, key_pem = run_acme_flow(domain, email)
-        if not success:
-            return False, msg
+        if not success or not cert_pem or not key_pem:
+            return False, msg or "Сервер ACME вернул некорректные данные сертификата"
 
-        SSL_CERT_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp_cert = SSL_CERT_PATH.with_suffix(".cert.tmp")
-        tmp_key = SSL_KEY_PATH.with_suffix(".key.tmp")
+        cert_path, key_path = _ssl_paths()
+        cert_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_cert = cert_path.with_suffix(".cert.tmp")
+        tmp_key = key_path.with_suffix(".key.tmp")
         with open(tmp_cert, "w", encoding="utf-8") as f:
             f.write(cert_pem)
-        with open(tmp_key, "w", encoding="utf-8") as f:
-            f.write(key_pem)
-
-        os.replace(tmp_cert, SSL_CERT_PATH)
-        os.replace(tmp_key, SSL_KEY_PATH)
-
         try:
-            os.chmod(SSL_CERT_PATH, 0o644)
-            os.chmod(SSL_KEY_PATH, 0o600)
+            os.chmod(tmp_cert, 0o644)
         except Exception:
             pass
+        with open(tmp_key, "w", encoding="utf-8") as f:
+            f.write(key_pem)
+        try:
+            os.chmod(tmp_key, 0o600)
+        except Exception:
+            pass
+
+        os.replace(tmp_cert, cert_path)
+        os.replace(tmp_key, key_path)
 
         return True, "SSL-сертификат Let's Encrypt успешно получен и установлен!"
     except Exception as e:
@@ -112,11 +127,12 @@ def request_ssl_cert(domain: str, email: str = "") -> tuple[bool, str]:
 
 def get_ssl_status() -> dict:
     """Возвращает информацию о текущем SSL-сертификате."""
-    has_cert = SSL_CERT_PATH.exists() and SSL_KEY_PATH.exists()
+    cert_path, key_path = _ssl_paths()
+    has_cert = cert_path.exists() and key_path.exists()
     details = {
         "installed": has_cert,
-        "cert_path": str(SSL_CERT_PATH),
-        "key_path": str(SSL_KEY_PATH),
+        "cert_path": str(cert_path),
+        "key_path": str(key_path),
         "common_name": None,
         "expires_at": None,
         "is_self_signed": False
@@ -125,7 +141,7 @@ def get_ssl_status() -> dict:
     if has_cert:
         try:
             from cryptography import x509
-            with open(SSL_CERT_PATH, "rb") as f:
+            with open(cert_path, "rb") as f:
                 cert = x509.load_pem_x509_certificate(f.read())
             cn = cert.subject.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)
             details["common_name"] = cn[0].value if cn else "Unknown"

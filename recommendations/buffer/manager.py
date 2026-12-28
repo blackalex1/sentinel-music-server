@@ -120,7 +120,7 @@ class DiscoveryBufferManager:
                 retention_days=self.RETENTION_DAYS
             )
 
-    def get_next_buffered_track(self, db: Session, mood: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    def get_next_buffered_track(self, db: Session, mood: Optional[str] = None, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """
         Возвращает следующий готовый к воспроизведению трек из автономного буфера.
         Трек играет мгновенно на 100% длительности без ожидания сети.
@@ -128,10 +128,11 @@ class DiscoveryBufferManager:
         self.sync_buffer_files(db)
         records = self.load_history()
 
-        # Исключаем дизлайкнутые
-        disliked_ids = {
-            r.track_id for r in db.query(UserReaction.track_id).filter(UserReaction.is_disliked == True).all()
-        }
+        # Исключаем дизлайкнутые (изолированно по user_id при наличии)
+        disliked_q = db.query(UserReaction.track_id).filter(UserReaction.is_disliked == True)
+        if user_id is not None:
+            disliked_q = disliked_q.filter(UserReaction.user_id == user_id)
+        disliked_ids = {r.track_id for r in disliked_q.all()}
 
         # Кандидаты со статусом 'buffered' (готовы к воспроизведению)
         candidates = [
@@ -188,12 +189,22 @@ class DiscoveryBufferManager:
 
         return track.to_discovery_dict()
 
-    def handle_user_reaction(self, track_id: int, is_like: bool = False, is_disliked: bool = False, db: Session = None) -> bool:
+    def handle_user_reaction(
+        self,
+        track_id: int,
+        is_like: bool = False,
+        is_disliked: bool = False,
+        db: Session = None,
+        user_id: Optional[int] = None,
+        is_admin: bool = True,
+    ) -> bool:
         """
-        Обрабатывает лайк / дизлайк:
+        Обрабатывает лайк / дизлайк с учетом изоляции пользователей:
         - При лайке (❤️) трек закрепляется в постоянной коллекции фонотеки навсегда (is_discovery=False).
-        - При дизлайке (💔) файл немедленно удаляется из буфера и БД.
-        - При снятии лайка/дизлайка файл НЕ удаляется, просто обновляется статус в истории.
+        - При дизлайке (💔) в многопользовательской среде файл/трек удаляется только если трек
+          остаётся временным, пользователь имеет права и нет лайков от других пользователей;
+          иначе скрывается персональной реакцией UserReaction.
+        - При снятии лайка/дизлайка файл НЕ удаляется.
         """
         with self._lock:
             records = self.load_history()
@@ -229,14 +240,14 @@ class DiscoveryBufferManager:
                         if is_streaming_fn and is_streaming_fn(track_id):
                             shutil.copy2(old_path, new_path)
                             if schedule_removal_fn:
-                                schedule_removal_fn(old_path, delay_seconds=300)
+                                schedule_removal_fn(old_path, delay_seconds=300, track_id=track_id)
                         else:
                             try:
                                 shutil.move(old_path, new_path)
                             except (PermissionError, OSError):
                                 shutil.copy2(old_path, new_path)
                                 if schedule_removal_fn:
-                                    schedule_removal_fn(old_path, delay_seconds=300)
+                                    schedule_removal_fn(old_path, delay_seconds=300, track_id=track_id)
 
                         old_lrc = os.path.splitext(old_path)[0] + ".lrc"
                         if os.path.exists(old_lrc):
@@ -262,11 +273,16 @@ class DiscoveryBufferManager:
                         track.is_discovery = False
                         db.commit()
 
-                # Закрепляем лайк в таблице UserReaction базы данных
+                # Закрепляем лайк в таблице UserReaction базы данных строго для текущего user_id
                 if db:
-                    reaction = db.query(UserReaction).filter(UserReaction.track_id == track_id).first()
+                    rx_q = db.query(UserReaction).filter(UserReaction.track_id == track_id)
+                    if user_id is not None:
+                        rx_q = rx_q.filter(UserReaction.user_id == user_id)
+                    else:
+                        rx_q = rx_q.filter(UserReaction.user_id.is_(None))
+                    reaction = rx_q.first()
                     if not reaction:
-                        db.add(UserReaction(track_id=track_id, is_liked=True, is_disliked=False))
+                        db.add(UserReaction(user_id=user_id, track_id=track_id, is_liked=True, is_disliked=False))
                     else:
                         reaction.is_liked = True
                         reaction.is_disliked = False
@@ -283,7 +299,24 @@ class DiscoveryBufferManager:
                 return True
 
             elif is_disliked:
-                # При дизлайке удаляем трек немедленно, не дожидаясь 3 дней
+                other_liked = False
+                if db and user_id is not None:
+                    other_liked = (
+                        db.query(UserReaction.id)
+                        .filter(
+                            UserReaction.track_id == track_id,
+                            UserReaction.is_liked == True,
+                            UserReaction.user_id != user_id,
+                        )
+                        .first()
+                        is not None
+                    )
+                can_delete_globally = (user_id is None) or (is_admin and not other_liked and target_rec.get("status") != "saved_permanent")
+                if not can_delete_globally:
+                    safe_print(f"[DiscoveryBuffer] [💔] Дизлайк пользователя #{user_id} учтен персонально без глобального удаления трека #{track_id}.")
+                    return False
+
+                # При дизлайке удаляем трек только если это безопасно для остальных пользователей
                 old_path = target_rec.get("file_path")
                 if old_path and os.path.exists(old_path):
                     try:

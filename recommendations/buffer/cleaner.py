@@ -1,11 +1,19 @@
 import os
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Optional, Callable
 from sqlalchemy.orm import Session
 
 from database.models import Track, UserReaction
 from recommendations.buffer.constants import safe_print
 from recommendations.buffer.history import BufferHistory
+
+
+def _has_dir_segment(file_path: Optional[str], segment: str) -> bool:
+    if not file_path:
+        return False
+    seg = segment.lower()
+    return seg in {p.lower() for p in Path(str(file_path)).parts[:-1]}
 
 
 class BufferCleaner:
@@ -30,12 +38,13 @@ class BufferCleaner:
         known_paths = {r.get("file_path") for r in records if r.get("file_path")}
         known_ids = {r.get("track_id") for r in records if r.get("track_id")}
 
-        # Ищем в БД все треки, путь которых лежит внутри буферной папки
-        buffer_tracks = (
+        # Ищем в БД треки из discovery-буфера с проверкой сегмента директории (не по произвольной подстроке имени файла)
+        candidate_tracks = (
             db.query(Track)
             .filter(Track.file_path.ilike(f"%{buffer_subdir}%"))
             .all()
         )
+        buffer_tracks = [t for t in candidate_tracks if _has_dir_segment(t.file_path, buffer_subdir)]
 
         now_dt = datetime.now()
         updated = False

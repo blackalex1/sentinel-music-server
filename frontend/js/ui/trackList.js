@@ -378,7 +378,7 @@ export function appendTrackRowsElements(tracks, rowsList, startIndex = 0, fullLi
           <div class="playing-bar" style="${isPlaying ? '' : 'animation-play-state: paused;'}"></div>
         </div>
       </div>
-      <img class="track-cell-cover" src="${buildCoverUrl(track)}" alt="" onerror="this.style.opacity='0.2'" />
+      <img class="track-cell-cover" src="${buildCoverUrl(track, 160)}" alt="" loading="lazy" onerror="this.style.opacity='0.2'" />
       <div class="track-cell-info">
         <div class="track-title-line">
           <span class="track-cell-title">${escapeHtml(track.title)}</span>

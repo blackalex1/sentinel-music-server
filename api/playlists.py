@@ -13,18 +13,23 @@ from api.deps import get_current_user
 router = APIRouter(prefix="/playlists", tags=["Плейлисты"])
 
 
-def _get_user_playlist(db: Session, playlist_id: int, current_user: User) -> Playlist:
-    """Возвращает плейлист, доступный текущему пользователю (свои или общие legacy без user_id)."""
-    playlist = (
-        db.query(Playlist)
-        .filter(
-            Playlist.id == playlist_id,
-            or_(Playlist.user_id == current_user.id, Playlist.user_id.is_(None)),
-        )
-        .first()
-    )
+def _get_user_playlist(db: Session, playlist_id: int, current_user: User, write: bool = False) -> Playlist:
+    """
+    Возвращает плейлист, доступный текущему пользователю.
+    При write=True запрещает обычным пользователям изменять/удалять общие legacy-плейлисты (user_id=None).
+    """
+    playlist = db.query(Playlist).filter(Playlist.id == playlist_id).first()
     if not playlist:
         raise HTTPException(status_code=404, detail="Плейлист не найден")
+
+    if playlist.user_id is None:
+        if write and not current_user.is_admin:
+            raise HTTPException(status_code=403, detail="Недостаточно прав для изменения общего плейлиста")
+        return playlist
+
+    if playlist.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Плейлист не найден")
+
     return playlist
 
 
@@ -72,6 +77,12 @@ def get_smart_forgotten_favorites(
     """
     threshold_date = utc_now() - datetime.timedelta(days=30)
 
+    disliked_sub = (
+        db.query(UserReaction.track_id)
+        .filter(UserReaction.is_disliked == True, UserReaction.user_id == current_user.id)
+        .scalar_subquery()
+    )
+
     # Ищем треки с лайками или высокой историей, у которых последнее воспроизведение старше 30 дней
     last_played_sub = (
         db.query(PlayHistory.track_id, func.max(PlayHistory.played_at).label("last_played"))
@@ -94,6 +105,7 @@ def get_smart_forgotten_favorites(
         .outerjoin(last_played_sub, Track.id == last_played_sub.c.track_id)
         .filter(Track.is_discovery == False)
         .filter(Track.id.in_(liked_sub))
+        .filter(~Track.id.in_(disliked_sub))
         .filter(or_(last_played_sub.c.last_played == None, last_played_sub.c.last_played < threshold_date))
         .order_by(func.coalesce(last_played_sub.c.last_played, Track.created_at).asc())
         .limit(50)
@@ -134,10 +146,15 @@ def get_smart_heavy_rotation(
         .all()
     )
 
+    disliked_sub = (
+        db.query(UserReaction.track_id)
+        .filter(UserReaction.is_disliked == True, UserReaction.user_id == current_user.id)
+        .scalar_subquery()
+    )
     id_order = {row[0]: idx for idx, row in enumerate(top_ids)}
     tracks = (
         db.query(Track)
-        .filter(Track.id.in_(id_order.keys()), Track.is_discovery == False)
+        .filter(Track.id.in_(id_order.keys()), Track.is_discovery == False, ~Track.id.in_(disliked_sub))
         .all()
     )
     tracks.sort(key=lambda t: id_order.get(t.id, 999))
@@ -168,47 +185,53 @@ def get_smart_track_radio(
     if not ref_track:
         raise HTTPException(status_code=404, detail="Исходный трек не найден")
 
+    disliked_ids = {
+        r[0]
+        for r in db.query(UserReaction.track_id)
+        .filter(UserReaction.is_disliked == True, UserReaction.user_id == current_user.id)
+        .all()
+    }
+    exclude_set = disliked_ids | {track_id}
+
+    def _fallback_4d(t: Track) -> list[float]:
+        return [
+            (t.bpm or 120.0) / 180.0,
+            t.energy if t.energy is not None else 0.5,
+            t.valence if t.valence is not None else 0.5,
+            t.danceability if t.danceability is not None else 0.5,
+        ]
+
     ref_vec = deserialize_vector(ref_track.embedding_json)
-    if ref_vec and len(ref_vec) == 16:
+    use_16d = bool(ref_vec and len(ref_vec) == 16)
+    if use_16d:
         candidates = find_nearest_tracks(
             db,
             target_vector=ref_vec,
             limit=max(limit * 3, 60),
-            exclude_ids={track_id},
+            exclude_ids=exclude_set,
         )
         if not candidates:
-            candidates = (
-                db.query(Track)
-                .filter(Track.id != track_id, Track.is_discovery == False)
-                .limit(300)
-                .all()
-            )
+            q = db.query(Track).filter(Track.id != track_id, Track.is_discovery == False)
+            if disliked_ids:
+                q = q.filter(~Track.id.in_(disliked_ids))
+            candidates = q.limit(300).all()
     else:
-        ref_vec = [
-            (ref_track.bpm or 120.0) / 180.0,
-            ref_track.energy if ref_track.energy is not None else 0.5,
-            ref_track.valence if ref_track.valence is not None else 0.5,
-            ref_track.danceability if ref_track.danceability is not None else 0.5
-        ]
-        candidates = (
-            db.query(Track)
-            .filter(Track.id != track_id, Track.is_discovery == False)
-            .limit(300)
-            .all()
-        )
+        ref_vec = _fallback_4d(ref_track)
+        q = db.query(Track).filter(Track.id != track_id, Track.is_discovery == False)
+        if disliked_ids:
+            q = q.filter(~Track.id.in_(disliked_ids))
+        candidates = q.limit(300).all()
 
     scored = []
     for cand in candidates:
-        c_vec = deserialize_vector(cand.embedding_json)
-        if not c_vec:
-            c_vec = [
-                (cand.bpm or 120.0) / 180.0,
-                cand.energy if cand.energy is not None else 0.5,
-                cand.valence if cand.valence is not None else 0.5,
-                cand.danceability if cand.danceability is not None else 0.5
-            ]
-
-        sim = cosine_similarity(ref_vec, c_vec) if len(ref_vec) == len(c_vec) else 0.0
+        c_vec = deserialize_vector(cand.embedding_json) if use_16d else None
+        if use_16d and (not c_vec or len(c_vec) != 16):
+            # При отсутствии 16D-вектора у кандидата сравниваем в общем 4D-пространстве признаков
+            sim = cosine_similarity(_fallback_4d(ref_track), _fallback_4d(cand))
+        elif not use_16d:
+            sim = cosine_similarity(ref_vec, _fallback_4d(cand))
+        else:
+            sim = cosine_similarity(ref_vec, c_vec)
         if cand.artist == ref_track.artist:
             sim += 0.25
         scored.append((sim, cand))
@@ -329,7 +352,7 @@ def add_track_to_playlist(
     db: Session = Depends(get_db)
 ):
     """Добавление трека в плейлист."""
-    playlist = _get_user_playlist(db, playlist_id, current_user)
+    playlist = _get_user_playlist(db, playlist_id, current_user, write=True)
 
     track = db.query(Track).filter((Track.id == payload.track_id) & (Track.is_discovery == False)).first()
     if not track:
@@ -362,7 +385,7 @@ def remove_track_from_playlist(
     db: Session = Depends(get_db)
 ):
     """Удаление трека из плейлиста."""
-    _get_user_playlist(db, playlist_id, current_user)
+    _get_user_playlist(db, playlist_id, current_user, write=True)
     item = db.query(PlaylistTrack).filter(
         PlaylistTrack.playlist_id == playlist_id,
         PlaylistTrack.track_id == track_id
@@ -387,7 +410,7 @@ def update_playlist(
     if payload.title is None and payload.description is None:
         raise HTTPException(status_code=400, detail="Не переданы поля для обновления")
 
-    playlist = _get_user_playlist(db, playlist_id, current_user)
+    playlist = _get_user_playlist(db, playlist_id, current_user, write=True)
     if payload.title is not None:
         playlist.title = _validate_playlist_title(payload.title)
     if payload.description is not None:
@@ -413,7 +436,7 @@ def delete_playlist(
     db: Session = Depends(get_db)
 ):
     """Удаление плейлиста."""
-    playlist = _get_user_playlist(db, playlist_id, current_user)
+    playlist = _get_user_playlist(db, playlist_id, current_user, write=True)
 
     db.delete(playlist)
     db.commit()

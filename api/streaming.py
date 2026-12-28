@@ -89,10 +89,14 @@ def stream_track(
         mime_type = "audio/flac"
     elif ext == ".ogg":
         mime_type = "audio/ogg"
+    elif ext == ".opus":
+        mime_type = "audio/opus"
     elif ext == ".wav":
         mime_type = "audio/wav"
     elif ext == ".m4a":
         mime_type = "audio/mp4"
+    elif ext == ".aac":
+        mime_type = "audio/aac"
     else:
         mime_type = "audio/mpeg"
 
@@ -123,4 +127,4 @@ def stream_track(
         }
         return Response(status_code=200, headers=head_headers)
 
-    return stream_audio_file(target_path, range, mime_type=mime_type, extra_headers=extra_headers)
+    return stream_audio_file(target_path, range, mime_type=mime_type, extra_headers=extra_headers, track_id=track.id)

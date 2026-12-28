@@ -1,22 +1,22 @@
-/* Sentinel Design System — Очередь воспроизведения и история (Playback Queue & History) */
+/* Sentinel Design System — Очередь воспроизведения и контекстное меню (Obsidian Glass) */
 
 .queue-drawer {
   position: fixed;
   top: 0;
   right: 0;
-  bottom: 84px;
-  width: 380px;
+  bottom: var(--player-height);
+  width: 368px;
   max-width: calc(100vw - 20px);
-  background: rgba(10, 14, 28, 0.94);
+  background: var(--bg-modal);
   backdrop-filter: var(--blur-modal);
   -webkit-backdrop-filter: var(--blur-modal);
   border-left: 1px solid var(--border-color);
-  box-shadow: -10px 0 35px rgba(0, 0, 0, 0.65), 0 0 40px rgba(139, 92, 246, 0.05);
+  box-shadow: -10px 0 32px rgba(0, 0, 0, 0.35), var(--glass-highlight);
   display: flex;
   flex-direction: column;
   z-index: 100;
   transform: translateX(100%);
-  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease;
+  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease;
   user-select: none;
 }
 
@@ -26,29 +26,30 @@
 
 /* Шапка панели очереди */
 .queue-header {
-  height: 70px;
-  padding: 0 20px;
+  height: var(--topbar-height);
+  padding: 0 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   border-bottom: 1px solid var(--border-color);
-  background: rgba(15, 23, 42, 0.6);
+  background: var(--bg-topbar);
   flex-shrink: 0;
 }
 
 .queue-title-group {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .queue-icon {
-  font-size: 1.25rem;
+  font-size: 1.15rem;
+  color: var(--primary-hover);
 }
 
 .queue-title {
-  font-size: 1.05rem;
-  font-weight: 800;
+  font-size: 0.96rem;
+  font-weight: 700;
   letter-spacing: var(--tracking-tight);
   color: var(--text-primary);
   margin: 0;
@@ -57,35 +58,35 @@
 .queue-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .queue-btn-action {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
   color: var(--text-secondary);
-  font-size: 0.78rem;
-  font-weight: 600;
-  padding: 5px 12px;
-  border-radius: var(--radius-pill);
+  font-size: 0.76rem;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   letter-spacing: var(--tracking-tight);
   transition: all var(--transition-fast);
 }
 
 .queue-btn-action:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--bg-subtle-hover);
   color: var(--text-primary);
-  border-color: var(--border-highlight);
+  border-color: var(--border-strong);
 }
 
 .queue-btn-close {
   background: none;
   border: none;
   color: var(--text-muted);
-  font-size: 1.15rem;
-  width: 32px;
-  height: 32px;
+  font-size: 1.05rem;
+  width: 30px;
+  height: 30px;
   border-radius: var(--radius-sm);
   display: flex;
   align-items: center;
@@ -95,26 +96,26 @@
 }
 
 .queue-btn-close:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+  background: var(--bg-subtle);
 }
 
 /* Переключатель вкладок «Очередь» / «История» */
 .queue-nav-tabs {
   display: flex;
-  padding: 10px 18px 0 18px;
-  background: rgba(10, 14, 28, 0.4);
+  padding: 8px 16px 0 16px;
+  background: var(--bg-well);
   border-bottom: 1px solid var(--border-subtle);
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
 .queue-tab {
   background: none;
   border: none;
-  padding: 8px 14px 10px 14px;
-  font-size: 0.86rem;
-  font-weight: 700;
+  padding: 7px 12px 9px 12px;
+  font-size: 0.84rem;
+  font-weight: 600;
   color: var(--text-muted);
   cursor: pointer;
   letter-spacing: var(--tracking-tight);
@@ -129,41 +130,29 @@
 .queue-tab.active {
   color: var(--primary-hover);
   border-bottom-color: var(--primary);
-  text-shadow: 0 0 10px var(--primary-glow);
 }
 
 /* Прокручиваемое содержимое */
 .queue-content-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 16px 18px 24px 18px;
+  padding: 14px 16px 22px 16px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-}
-
-.queue-content-scroll::-webkit-scrollbar {
-  width: 6px;
-}
-.queue-content-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-.queue-content-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
-  border-radius: 3px;
+  gap: 14px;
 }
 
 /* Заголовки секций */
 .queue-section-header {
-  font-size: 0.76rem;
-  font-weight: 700;
+  font-size: 0.70rem;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 1.1px;
-  color: var(--text-muted);
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .queue-btn-subaction {
@@ -186,22 +175,21 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px;
-  background: rgba(139, 92, 246, 0.08);
-  border: 1px solid rgba(139, 92, 246, 0.25);
-  box-shadow: 0 4px 18px rgba(139, 92, 246, 0.1), inset 0 0 14px rgba(139, 92, 246, 0.04);
+  padding: 10px 12px;
+  background: var(--primary-tint);
+  border: 1px solid var(--border-highlight);
+  box-shadow: var(--glass-highlight);
   border-radius: var(--radius-md);
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 
 .queue-now-playing-cover {
-  width: 48px;
-  height: 48px;
+  width: 44px;
+  height: 44px;
   border-radius: var(--radius-sm);
   object-fit: cover;
-  background: var(--bg-card);
+  background: var(--bg-well);
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.4);
   flex-shrink: 0;
 }
 
@@ -221,9 +209,9 @@
 }
 
 .queue-track-title {
-  font-size: 0.90rem;
-  font-weight: 700;
-  color: #ffffff;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -231,7 +219,7 @@
 }
 
 .queue-track-artist {
-  font-size: 0.80rem;
+  font-size: 0.78rem;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -243,7 +231,7 @@
   align-items: center;
   justify-content: space-between;
   margin-top: 2px;
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   color: var(--text-muted);
 }
 
@@ -256,36 +244,35 @@
 
 .queue-track-time {
   font-family: var(--font-mono);
-  font-size: 0.76rem;
+  font-size: 0.74rem;
 }
 
 /* Список треков в очереди */
 .queue-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .queue-item {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 7px 9px;
   border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--bg-subtle);
   border: 1px solid transparent;
   cursor: pointer;
   transition: all var(--transition-fast);
 }
 
 .queue-item:hover {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: var(--border-subtle);
-  transform: translateX(2px);
+  background: var(--bg-card-hover);
+  border-color: var(--border-color);
 }
 
 .queue-item-index {
-  font-size: 0.78rem;
+  font-size: 0.74rem;
   font-family: var(--font-mono);
   color: var(--text-muted);
   width: 18px;
@@ -294,7 +281,7 @@
 }
 
 .queue-item-play-btn {
-  font-size: 0.82rem;
+  font-size: 0.80rem;
   color: var(--text-muted);
   width: 18px;
   text-align: center;
@@ -308,11 +295,11 @@
 }
 
 .queue-item-cover {
-  width: 36px;
-  height: 36px;
-  border-radius: 6px;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-xs);
   object-fit: cover;
-  background: var(--bg-card);
+  background: var(--bg-well);
   border: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
@@ -322,11 +309,11 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .queue-item-title {
-  font-size: 0.86rem;
+  font-size: 0.84rem;
   font-weight: 600;
   color: var(--text-primary);
   white-space: nowrap;
@@ -336,15 +323,15 @@
 }
 
 .queue-item-artist {
-  font-size: 0.76rem;
-  color: var(--text-secondary);
+  font-size: 0.74rem;
+  color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .queue-item-time {
-  font-size: 0.76rem;
+  font-size: 0.74rem;
   font-family: var(--font-mono);
   color: var(--text-muted);
   flex-shrink: 0;
@@ -354,15 +341,15 @@
   background: none;
   border: none;
   color: var(--text-muted);
-  font-size: 0.85rem;
+  font-size: 0.82rem;
   width: 24px;
   height: 24px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  opacity: 0.4;
+  opacity: 0.5;
   transition: all var(--transition-fast);
   flex-shrink: 0;
 }
@@ -373,16 +360,15 @@
 
 .queue-btn-remove:hover {
   color: var(--accent-rose);
-  background: rgba(244, 63, 94, 0.12);
-  transform: scale(1.1);
+  background: var(--badge-danger-bg);
 }
 
 /* Пустые состояния */
 .queue-empty-state {
-  padding: 32px 16px;
+  padding: 28px 14px;
   text-align: center;
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px dashed var(--border-subtle);
+  background: var(--bg-well);
+  border: 1px dashed var(--border-color);
   border-radius: var(--radius-md);
   color: var(--text-muted);
   line-height: 1.4;
@@ -391,13 +377,13 @@
 /* Контекстное меню действий для строк треков */
 .track-context-menu {
   position: fixed;
-  background: rgba(15, 23, 42, 0.95);
+  background: var(--bg-menu);
   backdrop-filter: var(--blur-modal);
   -webkit-backdrop-filter: var(--blur-modal);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
-  padding: 6px;
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.7), 0 0 20px rgba(139, 92, 246, 0.12);
+  padding: 5px;
+  box-shadow: var(--shadow-modal), var(--glass-highlight);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -407,7 +393,7 @@
 }
 
 @keyframes contextMenuFadeIn {
-  from { opacity: 0; transform: scale(0.95); }
+  from { opacity: 0; transform: scale(0.96); }
   to   { opacity: 1; transform: scale(1); }
 }
 
@@ -415,11 +401,11 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 12px;
+  padding: 7px 10px;
   border-radius: var(--radius-sm);
   color: var(--text-primary);
-  font-size: 0.85rem;
-  font-weight: 600;
+  font-size: 0.84rem;
+  font-weight: 500;
   cursor: pointer;
   background: none;
   border: none;
@@ -429,22 +415,21 @@
 }
 
 .track-context-item:hover {
-  background: rgba(139, 92, 246, 0.15);
+  background: var(--primary-tint);
   color: var(--primary-hover);
 }
 
 .track-context-item.danger {
-  color: #f43f5e;
+  color: var(--accent-rose);
 }
 
 .track-context-item.danger:hover {
-  background: rgba(244, 63, 94, 0.16);
-  color: #fb7185;
+  background: var(--badge-danger-bg);
+  color: var(--accent-rose-hover);
 }
 
-
 .track-context-icon {
-  font-size: 0.95rem;
+  font-size: 0.92rem;
   width: 18px;
   text-align: center;
 }

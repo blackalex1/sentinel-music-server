@@ -112,7 +112,9 @@ async def lifespan(app: FastAPI):
     try:
         _ensure_database_schema_and_migrations()
     except Exception as e:
-        logger.warning(f"[Server Startup] Ошибка инициализации/миграции БД: {e}")
+        logger.exception(f"[Server Startup] Критическая ошибка инициализации/миграции БД: {e}")
+        if not (os.getenv("PYTEST_CURRENT_TEST") or os.getenv("TESTING")):
+            raise
 
     # Автоматическая генерация учетных данных администратора при первом старте (Zero Hardcode)
     if settings.AUTO_GENERATE_ADMIN:
@@ -209,7 +211,7 @@ async def add_security_headers(request, call_next):
     response.headers["Content-Security-Policy"] = (
         "default-src 'self' 'unsafe-inline' data: blob:; "
         "img-src 'self' data: blob: https: http:; "
-        "media-src 'self' data: blob:; "
+        "media-src 'self' data: blob: https: http:; "
         "connect-src 'self' ws: wss: http: https:; "
         "font-src 'self' data:; "
         "style-src 'self' 'unsafe-inline';"

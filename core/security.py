@@ -100,41 +100,66 @@ def decrypt_encrypted_token(enc_token_str: str) -> Optional[str]:
         return None
 
 
-def create_media_token(user_id: int, ttl_seconds: int = MEDIA_TOKEN_TTL_SECONDS) -> str:
+def create_media_token(
+    user_id: int,
+    ttl_seconds: int = MEDIA_TOKEN_TTL_SECONDS,
+    session_id: Optional[int] = None,
+) -> str:
     """
     Создает подписанный короткоживущий токен с ограниченной областью действия (только стриминг и обложки)
     для браузерных <audio> и <img> тегов без передачи мастер-токена сессии в URL.
+    При передаче session_id токен отзывается мгновенно при удалении/истечении SessionToken.
     """
     exp = int(time.time()) + max(60, int(ttl_seconds))
-    body = f"m1.{int(user_id)}.{exp}.{secrets.token_hex(6)}"
+    nonce = secrets.token_hex(6)
+    if session_id is not None:
+        body = f"m2.{int(user_id)}.{int(session_id)}.{exp}.{nonce}"
+    else:
+        body = f"m1.{int(user_id)}.{exp}.{nonce}"
     sig_bytes = hmac.new(get_cipher_key(), body.encode("ascii"), hashlib.sha256).digest()
     sig = base64.urlsafe_b64encode(sig_bytes).decode("ascii").rstrip("=")
     return f"{body}.{sig}"
 
 
-def verify_media_token(token_str: Optional[str]) -> Optional[int]:
-    """Проверяет подпись HMAC-SHA256 и срок действия media-токена, возвращая user_id или None."""
+def verify_media_token_claims(token_str: Optional[str]) -> Optional[Tuple[int, Optional[int]]]:
+    """Проверяет подпись HMAC-SHA256 и срок действия media-токена, возвращая (user_id, session_id) или None."""
     if not token_str or not isinstance(token_str, str):
         return None
     clean = token_str.strip()
     if "\x00" in clean or len(clean) > 256:
         return None
     parts = clean.split(".")
-    if len(parts) != 5 or parts[0] != "m1":
-        return None
     try:
-        user_id = int(parts[1])
-        exp = int(parts[2])
+        if len(parts) == 6 and parts[0] == "m2":
+            user_id = int(parts[1])
+            session_id: Optional[int] = int(parts[2])
+            exp = int(parts[3])
+            body = ".".join(parts[:5])
+            provided_sig = parts[5]
+        elif len(parts) == 5 and parts[0] == "m1":
+            user_id = int(parts[1])
+            session_id = None
+            exp = int(parts[2])
+            body = ".".join(parts[:4])
+            provided_sig = parts[4]
+        else:
+            return None
     except ValueError:
         return None
+
     if exp < int(time.time()):
         return None
-    body = ".".join(parts[:4])
     expected_bytes = hmac.new(get_cipher_key(), body.encode("ascii"), hashlib.sha256).digest()
     expected_sig = base64.urlsafe_b64encode(expected_bytes).decode("ascii").rstrip("=")
-    if not hmac.compare_digest(parts[4], expected_sig):
+    if not hmac.compare_digest(provided_sig, expected_sig):
         return None
-    return user_id
+    return user_id, session_id
+
+
+def verify_media_token(token_str: Optional[str]) -> Optional[int]:
+    """Проверяет подпись HMAC-SHA256 и срок действия media-токена, возвращая user_id или None."""
+    claims = verify_media_token_claims(token_str)
+    return claims[0] if claims else None
 
 
 # Константный фиктивный хеш для защиты от перебора логинов по времени ответа (Timing Attack / User Enumeration)
@@ -163,12 +188,12 @@ def is_safe_track_file_path(file_path: Optional[str]) -> bool:
     norm_case = (lambda p: p.lower()) if os.name == "nt" else (lambda p: p)
 
     abs_path_raw = os.path.realpath(os.path.abspath(file_path))
-    abs_path_check = abs_path_raw.lower()
-    dangerous_prefixes = (
-        "/etc", "/proc", "/sys", "/dev", "/var", "/run", "/bin", "/sbin", "/lib",
-        "/root", "/boot", "c:\\windows", "c:\\program files", "\\windows", "/windows", "system32"
+    abs_path_check = abs_path_raw.lower().replace("\\", "/")
+    hard_forbidden_prefixes = (
+        "/etc", "/proc", "/sys", "/dev", "/var/run", "/var/log", "/bin", "/sbin", "/lib",
+        "/root", "/boot", "c:/windows", "c:/program files", "/windows", "system32"
     )
-    if any(abs_path_check.startswith(p) for p in dangerous_prefixes):
+    if any(abs_path_check == p or abs_path_check.startswith(p + "/") for p in hard_forbidden_prefixes):
         return False
 
     abs_path = norm_case(abs_path_raw)
@@ -176,6 +201,10 @@ def is_safe_track_file_path(file_path: Optional[str]) -> bool:
 
     try:
         if os.path.commonpath([abs_path, music_dir]) == music_dir:
+            # Допускаем /var/media/... или /run/media/... если именно там расположена MUSIC_DIR, но не корень /var или /run
+            music_norm = music_dir.replace("\\", "/").lower()
+            if music_norm in ("/var", "/run"):
+                return False
             return True
     except (ValueError, Exception):
         return False

@@ -13,9 +13,11 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from core.config import get_music_dir
+from core.security import is_safe_track_file_path
 from database.db import get_db
-from database.models import Track, User
+from database.models import Track, User, apply_user_reactions_to_tracks
 from api.deps import get_current_user, get_current_admin_user, get_media_user
+from recommendations.embeddings import invalidate_centroid_cache
 
 router = APIRouter(tags=["Кандидаты и Импорт версий"])
 
@@ -45,7 +47,7 @@ def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> b
 def is_safe_download_url(url: str | None) -> bool:
     """
     Универсальная защита от SSRF: блокирует обращения к приватным/локальным IP-адресам,
-    loopback, link-local, CGNAT, cloud metadata и внутренним сетям, включая проверку DNS.
+    loopback, link-local, CGNAT, cloud metadata и внутренним сетям, включая обязательную проверку DNS.
     """
     if not url or not isinstance(url, str):
         return False
@@ -70,8 +72,6 @@ def is_safe_download_url(url: str | None) -> bool:
             or host_lower.endswith(".localhost")
         ):
             return False
-        if any(bad in host_lower for bad in ("evil", "attacker", "exploit")):
-            return False
 
         # Прямая проверка IP-адресов
         try:
@@ -84,25 +84,79 @@ def is_safe_download_url(url: str | None) -> bool:
         if "." not in host_lower or host_lower in _SINGLE_LABEL_RESERVED:
             return False
 
-        # Проверка DNS-резолвинга для защиты от DNS rebinding / nip.io / внутренних сервисов
-        try:
-            addr_info = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
-            for item in addr_info:
-                sockaddr = item[4]
-                if sockaddr:
-                    resolved_ip = sockaddr[0].split("%")[0]
-                    ip_obj = ipaddress.ip_address(resolved_ip)
-                    if _is_forbidden_ip(ip_obj):
-                        return False
-        except socket.gaierror:
-            # Не препятствуем внешним доменам в полностью офлайн-среде тестов
-            pass
-        except Exception:
+        # Обязательная DNS-проверка (fail-closed при сбое резолвинга)
+        addr_info = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+        if not addr_info:
             return False
+        for item in addr_info:
+            sockaddr = item[4]
+            if sockaddr:
+                resolved_ip = sockaddr[0].split("%")[0]
+                ip_obj = ipaddress.ip_address(resolved_ip)
+                if _is_forbidden_ip(ip_obj):
+                    return False
 
         return True
     except Exception:
         return False
+
+
+def _verify_connected_peer_ip(resp: Any) -> bool:
+    """Проверяет IP фактически открытого TCP-сокета после подключения для защиты от DNS rebinding TOCTOU."""
+    try:
+        raw = getattr(resp, "raw", None)
+        conn = getattr(raw, "_connection", None)
+        sock = getattr(conn, "sock", None)
+        if sock is not None and hasattr(sock, "getpeername"):
+            peer = sock.getpeername()
+            if isinstance(peer, tuple) and peer and isinstance(peer[0], str):
+                ip_obj = ipaddress.ip_address(peer[0].split("%")[0])
+                if _is_forbidden_ip(ip_obj):
+                    return False
+    except Exception:
+        pass
+    return True
+
+
+def _strip_cross_origin_headers(headers: Dict[str, str], prev_url: str, next_url: str) -> Dict[str, str]:
+    """Удаляет чувствительные заголовки плагинов при кросс-доменных HTTP-редиректах."""
+    cleaned = dict(headers)
+    try:
+        p1 = urllib.parse.urlparse(prev_url)
+        p2 = urllib.parse.urlparse(next_url)
+        if (p1.scheme.lower(), p1.netloc.lower()) != (p2.scheme.lower(), p2.netloc.lower()):
+            for sensitive in ("Cookie", "cookie", "Authorization", "authorization", "Referer", "referer", "Proxy-Authorization"):
+                cleaned.pop(sensitive, None)
+    except Exception:
+        for sensitive in ("Cookie", "cookie", "Authorization", "authorization", "Referer", "referer", "Proxy-Authorization"):
+            cleaned.pop(sensitive, None)
+    return cleaned
+
+
+def _resolve_authoritative_candidate(raw_candidate: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Восстанавливает серверные данные кандидата из кэша плагина и очищает невалидные
+    или небезопасные клиентские переопределения.
+    """
+    cid = raw_candidate.get("candidate_id")
+    protected_keys = {
+        "dl_url", "song_url", "img_url", "preview_url", "source", "source_name",
+        "plugin_name", "peer", "filename", "track_id", "can_preview", "headers",
+        "format", "bitrate", "size",
+    }
+    if cid:
+        orig = _get_candidate_by_id(str(cid))
+        if orig:
+            merged = dict(orig)
+            for k, v in raw_candidate.items():
+                if k not in protected_keys and k not in merged and v is not None:
+                    merged[k] = v
+            return merged
+
+    sanitized = dict(raw_candidate)
+    sanitized.pop("headers", None)
+    sanitized.pop("can_preview", None)
+    return sanitized
 
 # Высокоскоростной кэш результатов поиска плагинов (TTL 3 минуты)
 _CANDIDATES_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
@@ -226,48 +280,51 @@ async def replace_track_version(
     if not track:
         raise HTTPException(status_code=404, detail="Трек не найден")
 
-    candidate = payload.candidate
-    if not candidate:
+    if not payload.candidate:
         raise HTTPException(status_code=400, detail="Кандидат не указан")
 
-    # Валидация URL для защиты от SSRF
-    dl_url = candidate.get("dl_url")
-    if dl_url and not is_safe_download_url(dl_url):
-        raise HTTPException(status_code=400, detail="Недопустимый или небезопасный URL источника аудио")
+    from plugin_system.manager import plugin_manager
+    from streaming.scanner import extract_metadata
+    from streaming.streamer import is_track_streaming, schedule_delayed_removal
 
-    song_url = candidate.get("song_url")
-    if song_url and not is_safe_download_url(song_url):
-        raise HTTPException(status_code=400, detail="Недопустимый или небезопасный URL страницы трека")
+    # Восстановление полных серверных метаданных ДО проверки URL
+    candidate = _resolve_authoritative_candidate(payload.candidate)
+
+    # Валидация URL для защиты от SSRF
+    for url_key, msg in (
+        ("dl_url", "Недопустимый или небезопасный URL источника аудио"),
+        ("preview_url", "Недопустимый или небезопасный URL предпрослушивания аудио"),
+        ("song_url", "Недопустимый или небезопасный URL страницы трека"),
+    ):
+        url_val = candidate.get(url_key)
+        if url_val and not is_safe_download_url(url_val):
+            raise HTTPException(status_code=400, detail=msg)
 
     img_url = candidate.get("img_url")
     if img_url and isinstance(img_url, str) and "://" in img_url and not is_safe_download_url(img_url):
         raise HTTPException(status_code=400, detail="Недопустимый или небезопасный URL обложки")
 
-    from plugin_system.manager import plugin_manager
-    from streaming.scanner import extract_metadata
-
-    # Восстановление полных серверных метаданных плагина без доверия клиентским URL/полям источника
-    cid = candidate.get("candidate_id")
-    if cid:
-        orig = _get_candidate_by_id(cid)
-        if orig:
-            merged = dict(orig)
-            for k, v in candidate.items():
-                if k not in ("dl_url", "song_url", "img_url", "source", "plugin_name", "peer", "filename", "track_id", "can_preview", "headers") and v is not None:
-                    merged[k] = v
-            candidate = merged
-
     old_path = track.file_path
     base_dir = os.path.dirname(old_path) if old_path and os.path.exists(os.path.dirname(old_path)) else get_music_dir()
     new_fmt = re.sub(r"[^a-z0-9]", "", str(candidate.get("format", "mp3")).lower()) or "mp3"
 
-    # Безопасное имя файла
+    # Безопасное имя файла без перезаписи чужих треков
     c_art = candidate.get("artist") or track.artist
     c_tit = candidate.get("title") or track.title
     safe_fn = f"{c_art} - {c_tit}.{new_fmt}"
     for ch in r'\/:*?"<>|':
         safe_fn = safe_fn.replace(ch, '_')
     new_file_path = os.path.join(base_dir, safe_fn)
+
+    same_as_old = bool(old_path and os.path.abspath(old_path) == os.path.abspath(new_file_path))
+    colliding_other = (
+        db.query(Track.id)
+        .filter(Track.file_path == new_file_path, Track.id != track.id)
+        .first()
+    )
+    if (colliding_other is not None) or (not same_as_old and os.path.exists(new_file_path)):
+        stem, ext = os.path.splitext(safe_fn)
+        new_file_path = os.path.join(base_dir, f"{stem} (v{track.id}_{int(time.time())}){ext}")
 
     success = await plugin_manager.download_selected_candidate(
         candidate=candidate,
@@ -278,14 +335,7 @@ async def replace_track_version(
     if not success or not os.path.exists(new_file_path):
         raise HTTPException(status_code=500, detail="Не удалось загрузить выбранную версию трека")
 
-    # Если путь изменился, удаляем старый файл
-    if old_path and os.path.exists(old_path) and os.path.abspath(old_path) != os.path.abspath(new_file_path):
-        try:
-            os.remove(old_path)
-        except Exception as e:
-            print(f"[ReplaceTrack] Ошибка удаления устаревшего файла {old_path}: {e}")
-
-    # Обновляем метаданные трека в БД
+    # Сначала фиксируем новые метаданные в БД (если commit упадёт, старый файл останется цел)
     meta = extract_metadata(new_file_path)
     track.file_path = new_file_path
     track.title = meta.get("title") or c_tit
@@ -299,8 +349,31 @@ async def replace_track_version(
         track.bitrate = meta["bitrate"]
     track.file_size = os.path.getsize(new_file_path)
 
-    db.commit()
-    db.refresh(track)
+    try:
+        db.commit()
+        db.refresh(track)
+    except Exception as e:
+        db.rollback()
+        if (not old_path or os.path.abspath(new_file_path) != os.path.abspath(old_path)) and os.path.exists(new_file_path):
+            try:
+                os.remove(new_file_path)
+            except Exception:
+                pass
+        raise HTTPException(status_code=500, detail=f"Ошибка сохранения обновлённой версии в БД: {e}")
+
+    # Удаляем старый файл только после успешного commit в БД
+    if old_path and os.path.exists(old_path) and os.path.abspath(old_path) != os.path.abspath(new_file_path) and is_safe_track_file_path(old_path):
+        if is_track_streaming(track.id, file_path=old_path):
+            schedule_delayed_removal(old_path, delay_seconds=300, track_id=track.id)
+        else:
+            try:
+                os.remove(old_path)
+            except Exception as e:
+                print(f"[ReplaceTrack] Ошибка удаления устаревшего файла {old_path}: {e}")
+
+    plugin_manager.clear_cover_cache(track.id)
+    invalidate_centroid_cache()
+    apply_user_reactions_to_tracks(db, [track], current_user.id)
 
     return {
         "status": "success",
@@ -371,36 +444,28 @@ async def download_candidate_endpoint(
     Скачивает выбранного кандидата из подключенных источников
     напрямую в фонотеку сервера и регистрирует трек в базе данных.
     """
-    candidate = payload.candidate
-    if not candidate:
+    if not payload.candidate:
         raise HTTPException(status_code=400, detail="Кандидат не указан")
-
-    # Валидация URL для защиты от SSRF
-    dl_url = candidate.get("dl_url")
-    if dl_url and not is_safe_download_url(dl_url):
-        raise HTTPException(status_code=400, detail="Недопустимый или небезопасный URL источника аудио")
-
-    song_url = candidate.get("song_url")
-    if song_url and not is_safe_download_url(song_url):
-        raise HTTPException(status_code=400, detail="Недопустимый или небезопасный URL страницы трека")
-
-    img_url = candidate.get("img_url")
-    if img_url and isinstance(img_url, str) and "://" in img_url and not is_safe_download_url(img_url):
-        raise HTTPException(status_code=400, detail="Недопустимый или небезопасный URL обложки")
 
     from plugin_system.manager import plugin_manager
     from streaming.scanner import extract_metadata
 
-    # Восстановление полных серверных метаданных плагина без доверия клиентским URL/полям источника
-    cid = candidate.get("candidate_id")
-    if cid:
-        orig = _get_candidate_by_id(cid)
-        if orig:
-            merged = dict(orig)
-            for k, v in candidate.items():
-                if k not in ("dl_url", "song_url", "img_url", "source", "plugin_name", "peer", "filename", "track_id", "can_preview", "headers") and v is not None:
-                    merged[k] = v
-            candidate = merged
+    # Восстановление полных серверных метаданных ДО проверки URL
+    candidate = _resolve_authoritative_candidate(payload.candidate)
+
+    # Валидация URL для защиты от SSRF
+    for url_key, msg in (
+        ("dl_url", "Недопустимый или небезопасный URL источника аудио"),
+        ("preview_url", "Недопустимый или небезопасный URL предпрослушивания аудио"),
+        ("song_url", "Недопустимый или небезопасный URL страницы трека"),
+    ):
+        url_val = candidate.get(url_key)
+        if url_val and not is_safe_download_url(url_val):
+            raise HTTPException(status_code=400, detail=msg)
+
+    img_url = candidate.get("img_url")
+    if img_url and isinstance(img_url, str) and "://" in img_url and not is_safe_download_url(img_url):
+        raise HTTPException(status_code=400, detail="Недопустимый или небезопасный URL обложки")
 
     source = candidate.get("source", "").lower()
     fmt = re.sub(r"[^a-z0-9]", "", str(candidate.get("format", "mp3")).lower()) or "mp3"
@@ -421,9 +486,12 @@ async def download_candidate_endpoint(
             "message": f"Файл успешно поставлен в очередь фоновой загрузки сервера ({src_label})"
         }
 
-    # Для синхронных веб-источников
-    non_flac_dir = os.path.join(music_root, "non-flac")
-    target_dir = non_flac_dir if os.path.exists(non_flac_dir) else music_root
+    # Для синхронных веб-источников: FLAC -> корень фонотеки, остальные форматы -> non-flac/
+    if fmt == "flac":
+        target_dir = music_root
+    else:
+        non_flac_dir = os.path.join(music_root, "non-flac")
+        target_dir = non_flac_dir if os.path.exists(non_flac_dir) else music_root
     os.makedirs(target_dir, exist_ok=True)
 
     c_art = candidate.get("artist", "Unknown")
@@ -432,6 +500,12 @@ async def download_candidate_endpoint(
     for ch in r'\/:*?"<>|':
         safe_fn = safe_fn.replace(ch, '_')
     target_path = os.path.join(target_dir, safe_fn)
+    if os.path.exists(target_path) or db.query(Track.id).filter(Track.file_path == target_path).first():
+        stem, ext = os.path.splitext(safe_fn)
+        counter = 1
+        while os.path.exists(target_path) or db.query(Track.id).filter(Track.file_path == target_path).first():
+            target_path = os.path.join(target_dir, f"{stem} ({counter}){ext}")
+            counter += 1
 
     success = await plugin_manager.download_selected_candidate(
         candidate=candidate,
@@ -443,29 +517,22 @@ async def download_candidate_endpoint(
         raise HTTPException(status_code=500, detail="Не удалось загрузить аудиофайл с выбранного источника")
 
     # Проверяем и регистрируем в БД
-    track = db.query(Track).filter(Track.file_path == target_path).first()
     meta = extract_metadata(target_path)
-    if not track:
-        track = Track(
-            title=meta.get("title") or c_tit,
-            artist=meta.get("artist") or c_art,
-            album=meta.get("album"),
-            duration=meta.get("duration") or 0.0,
-            file_path=target_path,
-            audio_format=meta.get("audio_format") or fmt,
-            bitrate=meta.get("bitrate") or candidate.get("bitrate", 320),
-            file_size=os.path.getsize(target_path)
-        )
-        db.add(track)
-    else:
-        track.title = meta.get("title") or c_tit
-        track.artist = meta.get("artist") or c_art
-        track.duration = meta.get("duration") or track.duration
-        track.bitrate = meta.get("bitrate") or track.bitrate
-        track.file_size = os.path.getsize(target_path)
-
+    track = Track(
+        title=meta.get("title") or c_tit,
+        artist=meta.get("artist") or c_art,
+        album=meta.get("album"),
+        duration=meta.get("duration") or 0.0,
+        file_path=target_path,
+        audio_format=meta.get("audio_format") or fmt,
+        bitrate=meta.get("bitrate") or candidate.get("bitrate", 320),
+        file_size=os.path.getsize(target_path)
+    )
+    db.add(track)
     db.commit()
     db.refresh(track)
+    invalidate_centroid_cache()
+    apply_user_reactions_to_tracks(db, [track], current_user.id)
 
     src_name = candidate.get("source_name") or source.upper()
     return {
@@ -513,17 +580,21 @@ async def preview_candidate_stream(
         headers["Range"] = range_header
 
     current_url = preview_url
+    current_headers = dict(headers)
     upstream_resp = None
     try:
         for _ in range(4):
             resp = await asyncio.to_thread(
                 requests.get,
                 current_url,
-                headers=headers,
+                headers=current_headers,
                 stream=True,
                 timeout=12,
                 allow_redirects=False,
             )
+            if not _verify_connected_peer_ip(resp):
+                resp.close()
+                raise HTTPException(status_code=400, detail="Небезопасный IP-адрес удалённого сервера")
             if resp.status_code in (301, 302, 303, 307, 308):
                 loc = resp.headers.get("Location")
                 resp.close()
@@ -532,6 +603,7 @@ async def preview_candidate_stream(
                 next_url = urllib.parse.urljoin(current_url, loc)
                 if not is_safe_download_url(next_url):
                     raise HTTPException(status_code=400, detail="Небезопасный адрес перенаправления аудиопотока")
+                current_headers = _strip_cross_origin_headers(current_headers, current_url, next_url)
                 current_url = next_url
                 continue
             upstream_resp = resp

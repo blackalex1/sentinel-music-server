@@ -20,7 +20,7 @@ import {
 } from '../player.js';
 import { sendReaction } from '../api.js';
 import { icon } from '../core/icons.js';
-import { showToast } from './toast.js';
+import { showToast, escapeHtml } from './toast.js';
 import { toggleLyricsOverlay } from '../lyrics.js';
 import { toggleQueueDrawer } from '../queue.js';
 import { toggleLikeAction, toggleDislikeAction, syncTrackReactionUI } from './reactions.js';
@@ -269,11 +269,16 @@ function updateExpandedTrackInfo(track) {
   if (badgesRow) {
     const fmt = (track.format || track.audio_format || 'mp3').toLowerCase();
     const isFlac = fmt === 'flac' || fmt === 'wav';
+    const bitrateNum = parseInt(track.bitrate, 10);
     const badgeClass = isFlac ? 'badge-flac' : 'badge-mp3';
-    const bitrateText = isFlac ? 'FLAC • Lossless' : `${track.bitrate || 320} kbps • ${fmt.toUpperCase()}`;
-    const yearText = track.year ? `<span class="hybrid-badge badge-neutral">${track.year}</span>` : '';
-    const loudnessText = typeof track.loudness_lufs === 'number'
-      ? `<span class="hybrid-badge badge-neutral" title="Громкость EBU R128: ${track.loudness_lufs} LUFS (Поправка: ${track.gain_db >= 0 ? '+' : ''}${track.gain_db} дБ)">${track.loudness_lufs} LUFS</span>`
+    const bitrateText = isFlac
+      ? 'FLAC • Lossless'
+      : `${Number.isFinite(bitrateNum) ? bitrateNum : 320} kbps • ${escapeHtml(fmt.toUpperCase())}`;
+    const yearNum = parseInt(track.year, 10);
+    const yearText = Number.isFinite(yearNum) ? `<span class="hybrid-badge badge-neutral">${yearNum}</span>` : '';
+    const gainVal = typeof track.gain_db === 'number' && Number.isFinite(track.gain_db) ? track.gain_db : 0;
+    const loudnessText = typeof track.loudness_lufs === 'number' && Number.isFinite(track.loudness_lufs)
+      ? `<span class="hybrid-badge badge-neutral" title="Громкость EBU R128: ${escapeHtml(track.loudness_lufs)} LUFS (Поправка: ${gainVal >= 0 ? '+' : ''}${escapeHtml(gainVal)} дБ)">${escapeHtml(track.loudness_lufs)} LUFS</span>`
       : '';
 
     badgesRow.innerHTML = `

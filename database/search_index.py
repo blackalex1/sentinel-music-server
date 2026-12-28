@@ -10,12 +10,13 @@
 """
 
 import re
-from typing import List, Set
+from typing import List, Set, Optional
 from sqlalchemy import or_, and_, func, case
 from sqlalchemy.orm import Session
 from sqlalchemy.engine import Engine
 
 from database.models import Track
+from recommendations.mood import apply_mood_filter
 
 # Окончания русских слов для стемминга
 RUSSIAN_ENDINGS = (
@@ -170,7 +171,14 @@ def extract_search_terms(query_str: str) -> Set[str]:
     return terms
 
 
-def search_tracks(db: Session, query_str: str, limit: int = 50, offset: int = 0) -> List[Track]:
+def search_tracks(
+    db: Session,
+    query_str: str,
+    limit: int = 50,
+    offset: int = 0,
+    mood: Optional[str] = None,
+    sort: Optional[str] = None,
+) -> List[Track]:
     """
     Выполняет умный, быстрый поиск треков в PostgreSQL/SQLite:
     - инверсия ошибочной клавиатурной раскладки (QWERTY <-> ЙЦУКЕН);
@@ -276,12 +284,23 @@ def search_tracks(db: Session, query_str: str, limit: int = 50, offset: int = 0)
 
     rank_score = sum(score_clauses)
 
-    return (
+    query = (
         db.query(Track)
         .filter(Track.is_discovery == False)
         .filter(or_(*conditions))
-        .order_by(rank_score.desc())
-        .offset(safe_offset)
-        .limit(safe_limit)
-        .all()
     )
+    if mood and mood not in ("default", "all"):
+        query = apply_mood_filter(query, mood)
+
+    if sort == "recent":
+        query = query.order_by(Track.created_at.desc(), Track.id.desc())
+    elif sort == "oldest":
+        query = query.order_by(Track.id.asc())
+    elif sort == "title":
+        query = query.order_by(Track.title.asc(), Track.id.asc())
+    elif sort == "artist":
+        query = query.order_by(Track.artist.asc(), Track.id.asc())
+    else:
+        query = query.order_by(rank_score.desc())
+
+    return query.offset(safe_offset).limit(safe_limit).all()

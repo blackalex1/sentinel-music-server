@@ -10,14 +10,16 @@
 import { state, updateState } from '../core/state.js';
 import { apiFetch } from '../api.js';
 import { getServerHost, setServerHost } from '../config.js';
-import { showToast } from './toast.js';
+import { showToast, escapeHtml } from './toast.js';
 import { showConfirm } from './dialogs/notifications.js';
 import { icon } from '../core/icons.js';
+import { SENTINEL_THEMES, getActiveThemeId, applyTheme } from '../core/themes.js';
 import { updateUserInfoUI } from './playerControls.js';
 import { openQrModal } from './dialogs/modals.js';
 import { switchView } from './navigation.js';
 
 export function initSettingsView() {
+  setupAppearanceSection();
   setupProfileForm();
   setupServerHostForm();
   setupAdminUsersSection();
@@ -26,8 +28,85 @@ export function initSettingsView() {
 
   // При открытии экрана настроек обновляем видимость и данные
   window.addEventListener('settings:opened', () => {
+    renderAppearanceThemes();
     refreshSettingsScreen();
     checkAppUpdate(true);
+  });
+}
+
+function setupAppearanceSection() {
+  renderAppearanceThemes();
+  window.addEventListener('theme:changed', () => {
+    renderAppearanceThemes();
+  });
+}
+
+function renderAppearanceThemes() {
+  const grid = document.getElementById('settingsThemeGrid');
+  const modeBadge = document.getElementById('themeModeBadge');
+  if (!grid) return;
+
+  const activeId = getActiveThemeId();
+  grid.innerHTML = '';
+
+  SENTINEL_THEMES.forEach((theme) => {
+    const isActive = theme.id === activeId;
+    if (isActive && modeBadge) {
+      modeBadge.textContent = theme.isDark ? 'DARK' : 'LIGHT';
+    }
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'theme-option-card';
+    btn.dataset.themeId = theme.id;
+    btn.dataset.state = isActive ? 'active' : 'inactive';
+    btn.setAttribute('role', 'radio');
+    btn.setAttribute('aria-checked', String(isActive));
+
+    const head = document.createElement('div');
+    head.className = 'theme-option-head';
+
+    const swatches = document.createElement('div');
+    swatches.className = 'theme-option-swatches';
+    theme.swatches.forEach((hex) => {
+      const dot = document.createElement('span');
+      dot.className = 'theme-swatch-dot';
+      dot.style.background = hex;
+      swatches.appendChild(dot);
+    });
+
+    const pill = document.createElement('span');
+    pill.className = 'theme-option-pill';
+    pill.textContent = isActive ? 'Активна' : theme.badge;
+
+    head.append(swatches, pill);
+
+    const titleRow = document.createElement('div');
+    titleRow.className = 'theme-option-title-row';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'theme-option-name';
+    nameEl.textContent = theme.name;
+
+    const idEl = document.createElement('span');
+    idEl.className = 'theme-option-id';
+    idEl.textContent = theme.id;
+
+    titleRow.append(nameEl, idEl);
+
+    const descEl = document.createElement('div');
+    descEl.className = 'theme-option-desc';
+    descEl.textContent = theme.description;
+
+    btn.append(head, titleRow, descEl);
+
+    btn.addEventListener('click', () => {
+      if (getActiveThemeId() === theme.id) return;
+      applyTheme(theme.id);
+      showToast(`Тема «${theme.name}» применена`, 'palette');
+    });
+
+    grid.appendChild(btn);
   });
 }
 
@@ -136,11 +215,16 @@ function setupServerHostForm() {
     });
   }
 
-  // Динамический рендеринг расширений плагинов в карточке настроек
-  const extContainer = document.getElementById('settingsPluginExtensions');
-  if (extContainer && window.Sentinel && window.Sentinel.ui) {
-    window.Sentinel.ui.renderExtensionPoints('settings:view', extContainer);
-  }
+  // Динамический рендеринг расширений плагинов в карточке настроек (включая повторный после loadFrontendPlugins)
+  const renderSettingsExtensions = () => {
+    const extContainer = document.getElementById('settingsPluginExtensions');
+    if (extContainer && window.Sentinel && window.Sentinel.ui) {
+      extContainer.innerHTML = '';
+      window.Sentinel.ui.renderExtensionPoints('settings:view', extContainer);
+    }
+  };
+  renderSettingsExtensions();
+  window.addEventListener('plugins:loaded', renderSettingsExtensions);
 }
 
 /**
@@ -345,7 +429,7 @@ async function loadSslStatus() {
     }
     const data = await res.json();
     if (data.installed) {
-      if (dot) dot.style.background = '#10b981';
+      if (dot) dot.style.background = 'var(--accent-green)';
       const typeStr = data.is_self_signed ? 'Самоподписанный' : 'Let\'s Encrypt (Доверенный)';
       bannerText.innerHTML = `
         <span><b>Активен:</b> ${escapeHtml(data.common_name)} (${typeStr}) — действует до ${escapeHtml(data.expires_at || '—')}</span>
@@ -357,16 +441,6 @@ async function loadSslStatus() {
   } catch (err) {
     bannerText.textContent = 'Ошибка проверки SSL';
   }
-}
-
-function escapeHtml(str) {
-  if (!str) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
 }
 
 
@@ -451,7 +525,8 @@ async function checkAppUpdate(silent = false) {
     const isAdmin = !!(state.currentUser && state.currentUser.is_admin);
 
     if (isNewerVersion(latestTag, CURRENT_APP_VERSION)) {
-      statusEl.innerHTML = `<span style="color: #10b981; font-weight: 600;">✓ Доступна новая версия: v${latestTag}!</span>`;
+      const safeTag = escapeHtml(latestTag);
+      statusEl.innerHTML = `<span style="color: var(--accent-green); font-weight: 600;">✓ Доступна новая версия: v${safeTag}!</span>`;
       if (btnDownload) {
         btnDownload.style.display = 'inline-flex';
         btnDownload.disabled = false;
@@ -505,7 +580,7 @@ async function checkAppUpdate(silent = false) {
             btnDownload.textContent = '⏳ Скачивание и обновление...';
             if (btnCheck) btnCheck.disabled = true;
             if (statusEl) {
-              statusEl.innerHTML = `<span style="color: #38bdf8;">⏳ Загрузка версии v${latestTag} с GitHub и замена файлов... Пожалуйста, подождите.</span>`;
+              statusEl.innerHTML = `<span style="color: var(--accent-cyan);">⏳ Загрузка версии v${escapeHtml(latestTag)} с GitHub и замена файлов... Пожалуйста, подождите.</span>`;
             }
 
             try {
@@ -521,7 +596,7 @@ async function checkAppUpdate(silent = false) {
             } catch (err) {
               showToast(err || 'Ошибка при обновлении приложения', 'alert');
               if (statusEl) {
-                statusEl.innerHTML = `<span style="color: #f87171;">Ошибка: ${escapeHtml(err)}</span>`;
+                statusEl.innerHTML = `<span style="color: var(--accent-rose);">Ошибка: ${escapeHtml(err)}</span>`;
               }
               btnDownload.disabled = false;
               btnDownload.style.opacity = '1';
@@ -534,8 +609,11 @@ async function checkAppUpdate(silent = false) {
       }
       if (notesEl && data.body) {
         notesEl.style.display = 'block';
-        const escaped = (data.body || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        const linked = escaped.replace(/(https?:\/\/[^\s]+)/g, '<a href="$1" target="_blank" style="color: #a78bfa; text-decoration: underline;">$1</a>');
+        const escaped = escapeHtml(data.body || '');
+        const linked = escaped.replace(/(https?:\/\/[^\s<>"']+)/g, (rawUrl) => {
+          const safeHref = rawUrl.replace(/["'<>]/g, '');
+          return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer" style="color: var(--primary-hover); text-decoration: underline;">${safeHref}</a>`;
+        });
         notesEl.innerHTML = linked;
       }
       if (!silent) {
@@ -543,7 +621,7 @@ async function checkAppUpdate(silent = false) {
       }
     } else {
       statusEl.textContent = `У вас установлена самая свежая версия (v${CURRENT_APP_VERSION}).`;
-      statusEl.style.color = '#94a3b8';
+      statusEl.style.color = 'var(--text-muted)';
       if (btnDownload) btnDownload.style.display = 'none';
       if (notesEl) notesEl.style.display = 'none';
       if (!silent) {
@@ -553,7 +631,7 @@ async function checkAppUpdate(silent = false) {
   } catch (err) {
     if (!silent) {
       statusEl.textContent = 'Не удалось связаться с GitHub. Проверьте интернет-соединение.';
-      statusEl.style.color = '#f87171';
+      statusEl.style.color = 'var(--accent-rose)';
       showToast('Ошибка при проверке обновлений', 'alert');
     }
   } finally {
@@ -581,7 +659,7 @@ async function triggerServerUpdate(latestTag) {
   }
   if (btnCheck) btnCheck.disabled = true;
   if (statusEl) {
-    statusEl.innerHTML = `<span style="color: #38bdf8;">⏳ Загрузка обновления с GitHub и перезапуск сервера... Пожалуйста, не закрывайте страницу.</span>`;
+    statusEl.innerHTML = `<span style="color: var(--accent-cyan);">⏳ Загрузка обновления с GitHub и перезапуск сервера... Пожалуйста, не закрывайте страницу.</span>`;
   }
 
   try {
@@ -603,7 +681,7 @@ async function triggerServerUpdate(latestTag) {
         if (ping.ok) {
           clearInterval(pollInterval);
           if (statusEl) {
-            statusEl.innerHTML = `<span style="color: #10b981; font-weight: 600;">✓ Сервер успешно обновлен до v${latestTag}! Перезагрузка страницы...</span>`;
+            statusEl.innerHTML = `<span style="color: var(--accent-green); font-weight: 600;">✓ Сервер успешно обновлен до v${escapeHtml(latestTag)}! Перезагрузка страницы...</span>`;
           }
           showToast(`Сервер успешно обновлен до v${latestTag}!`, 'checkCircle');
           setTimeout(() => {
@@ -614,7 +692,7 @@ async function triggerServerUpdate(latestTag) {
         if (attempts >= maxAttempts) {
           clearInterval(pollInterval);
           if (statusEl) {
-            statusEl.innerHTML = `<span style="color: #f87171;">Сервер перезапускается дольше обычного. Обновите страницу вручную.</span>`;
+            statusEl.innerHTML = `<span style="color: var(--accent-rose);">Сервер перезапускается дольше обычного. Обновите страницу вручную.</span>`;
           }
           if (btnDownload) {
             btnDownload.disabled = false;
@@ -628,7 +706,7 @@ async function triggerServerUpdate(latestTag) {
   } catch (err) {
     showToast(err.message || 'Ошибка обновления сервера', 'alert');
     if (statusEl) {
-      statusEl.innerHTML = `<span style="color: #f87171;">Ошибка: ${escapeHtml(err.message)}</span>`;
+      statusEl.innerHTML = `<span style="color: var(--accent-rose);">Ошибка: ${escapeHtml(err.message)}</span>`;
     }
     if (btnDownload) {
       btnDownload.disabled = false;

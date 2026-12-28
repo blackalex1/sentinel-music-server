@@ -168,7 +168,7 @@ from core.vectors import (  # noqa: F401
 )
 
 
-_CENTROID_CACHE: Dict[Tuple[int, Optional[str]], Tuple[float, Tuple[int, int, int, int, int], List[float]]] = {}
+_CENTROID_CACHE: Dict[Tuple[int, Optional[int], Optional[str]], Tuple[float, Tuple[int, int, int, int, int], List[float]]] = {}
 _CENTROID_CACHE_LOCK = threading.Lock()
 _CENTROID_CACHE_TTL = 300.0
 
@@ -179,29 +179,69 @@ def invalidate_centroid_cache() -> None:
         _CENTROID_CACHE.clear()
 
 
-def compute_user_taste_centroid(db, mood: Optional[str] = None) -> List[float]:
+def _resolve_user_reaction_sets(db, user_id: Optional[int]):
+    """Возвращает (liked_ids, disliked_ids) с учетом изоляции по user_id и приоритета над legacy user_id=None."""
+    from sqlalchemy import or_
+    from database.models import UserReaction
+
+    rx_query = db.query(
+        UserReaction.track_id,
+        UserReaction.user_id,
+        UserReaction.is_liked,
+        UserReaction.is_disliked,
+    )
+    if user_id is not None:
+        rx_query = rx_query.filter(or_(UserReaction.user_id == user_id, UserReaction.user_id.is_(None)))
+    else:
+        rx_query = rx_query.filter(UserReaction.user_id.is_(None))
+
+    user_rows = {}
+    legacy_rows = {}
+    for tid, rx_uid, is_liked, is_disliked in rx_query.all():
+        if user_id is not None and rx_uid == user_id:
+            user_rows[tid] = (bool(is_liked), bool(is_disliked))
+        else:
+            legacy_rows[tid] = (bool(is_liked), bool(is_disliked))
+
+    merged = dict(legacy_rows)
+    merged.update(user_rows)
+    liked_ids = {tid for tid, (is_l, is_d) in merged.items() if is_l and not is_d}
+    disliked_ids = {tid for tid, (_, is_d) in merged.items() if is_d}
+    return liked_ids, disliked_ids
+
+
+def compute_user_taste_centroid(db, mood: Optional[str] = None, user_id: Optional[int] = None) -> List[float]:
     """
     Вычисляет математический центроид вкуса пользователя (User Taste Centroid)
     по всей коллекции треков с учетом лайков, истории прослушиваний и настроения.
-    Кэшируется с проверкой актуальности счетчиков в БД.
+    Кэшируется с проверкой актуальности счетчиков в БД (изолированно по user_id).
     """
     import math
-    from sqlalchemy import func, case
+    from sqlalchemy import func, case, or_
     from database.models import Track, UserReaction, PlayHistory
     from database.mood import apply_mood_filter
 
     bind_id = id(db.get_bind()) if hasattr(db, "get_bind") else 0
-    cache_key = (bind_id, mood or "default")
+    cache_key = (bind_id, user_id, mood or "default")
 
     track_cnt = db.query(func.count(Track.id)).filter(Track.is_discovery == False).scalar() or 0
-    react_row = db.query(
+    react_q = db.query(
         func.count(case((UserReaction.is_liked == True, 1))).label("likes"),
         func.count(case((UserReaction.is_disliked == True, 1))).label("dislikes"),
-    ).first()
-    play_row = db.query(
+    )
+    play_q = db.query(
         func.count(case((PlayHistory.completed == True, 1))).label("completes"),
         func.count(case((PlayHistory.skipped == True, 1))).label("skips"),
-    ).first()
+    )
+    if user_id is not None:
+        react_q = react_q.filter(or_(UserReaction.user_id == user_id, UserReaction.user_id.is_(None)))
+        play_q = play_q.filter(or_(PlayHistory.user_id == user_id, PlayHistory.user_id.is_(None)))
+    else:
+        react_q = react_q.filter(UserReaction.user_id.is_(None))
+        play_q = play_q.filter(PlayHistory.user_id.is_(None))
+
+    react_row = react_q.first()
+    play_row = play_q.first()
     fingerprint = (
         int(track_cnt),
         int(react_row.likes or 0) if react_row else 0,
@@ -218,22 +258,19 @@ def compute_user_taste_centroid(db, mood: Optional[str] = None) -> List[float]:
             if cached_fp == fingerprint and (now - ts) < _CENTROID_CACHE_TTL:
                 return list(cached_vec)
 
-    liked_ids = {
-        r[0] for r in db.query(UserReaction.track_id).filter(UserReaction.is_liked == True).all()
-    }
-    disliked_ids = {
-        r[0] for r in db.query(UserReaction.track_id).filter(UserReaction.is_disliked == True).all()
-    }
+    liked_ids, disliked_ids = _resolve_user_reaction_sets(db, user_id)
 
-    # Статистика дослушиваний и скипов
-    play_rows = (
-        db.query(
-            PlayHistory.track_id,
-            PlayHistory.completed,
-            PlayHistory.skipped
-        )
-        .all()
+    # Статистика дослушиваний и скипов (строго в контексте пользователя)
+    play_rows_q = db.query(
+        PlayHistory.track_id,
+        PlayHistory.completed,
+        PlayHistory.skipped,
     )
+    if user_id is not None:
+        play_rows_q = play_rows_q.filter(or_(PlayHistory.user_id == user_id, PlayHistory.user_id.is_(None)))
+    else:
+        play_rows_q = play_rows_q.filter(PlayHistory.user_id.is_(None))
+    play_rows = play_rows_q.all()
     completes: Dict[int, int] = {}
     skips: Dict[int, int] = {}
     for tid, is_comp, is_skip in play_rows:
