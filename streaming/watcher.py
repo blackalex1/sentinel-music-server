@@ -7,7 +7,8 @@
 import os
 import time
 import threading
-from typing import Optional, Callable, Dict, Tuple
+from typing import Optional, Callable, Dict, Tuple, List
+from sqlalchemy.orm import sessionmaker
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler, FileSystemEvent
 
@@ -73,6 +74,7 @@ class MusicLibraryWatcher:
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._worker_thread: Optional[threading.Thread] = None
+        self._analyze_threads: List[threading.Thread] = []
         self._callbacks = []
         self._last_indexed_at = None
         self._last_indexed_track = None
@@ -236,20 +238,35 @@ class MusicLibraryWatcher:
                             }
                         print(f"[Watchdog] Новый трек проиндексирован: {track.artist} - {track.title}")
 
-                        # Асинхронный психоакустический анализ в отдельном потоке (не блокирует индексацию Watchdog)
-                        def _bg_analyze(tid: int, sess_factory=self.session_factory):
+                        # Фоновый анализ запускается в отдельном потоке только при потокобезопасной sessionmaker-фабрике;
+                        # для одиночных/shared-сессий (например, в тестах) анализ выполняется синхронно в текущей сессии.
+                        if isinstance(self.session_factory, sessionmaker):
+                            def _bg_analyze(tid: int, sess_factory=self.session_factory):
+                                if self._stop_event.is_set():
+                                    return
+                                try:
+                                    from recommendations.analyzer import library_analyzer
+                                    with sess_factory() as adb:
+                                        library_analyzer.analyze_single_track(tid, adb)
+                                except Exception as ae:
+                                    print(f"[Watchdog] Не удалось извлечь аудиохарактеристики: {ae}")
+
+                            t = threading.Thread(
+                                target=_bg_analyze,
+                                args=(track.id,),
+                                daemon=True,
+                                name=f"WatchdogAnalyze_{track.id}",
+                            )
+                            with self._lock:
+                                self._analyze_threads = [th for th in self._analyze_threads if th.is_alive()]
+                                self._analyze_threads.append(t)
+                            t.start()
+                        else:
                             try:
                                 from recommendations.analyzer import library_analyzer
-                                with sess_factory() as adb:
-                                    library_analyzer.analyze_single_track(tid, adb)
+                                library_analyzer.analyze_single_track(track.id, db)
                             except Exception as ae:
                                 print(f"[Watchdog] Не удалось извлечь аудиохарактеристики: {ae}")
-                        threading.Thread(
-                            target=_bg_analyze,
-                            args=(track.id,),
-                            daemon=True,
-                            name=f"WatchdogAnalyze_{track.id}",
-                        ).start()
 
                         with self._lock:
                             callbacks_snapshot = list(self._callbacks)
@@ -325,6 +342,13 @@ class MusicLibraryWatcher:
         if self._worker_thread and self._worker_thread.is_alive():
             self._worker_thread.join(timeout=2.0)
             self._worker_thread = None
+
+        with self._lock:
+            analyze_threads = list(self._analyze_threads)
+            self._analyze_threads.clear()
+        for t in analyze_threads:
+            if t.is_alive():
+                t.join(timeout=2.0)
 
         with self._lock:
             self._pending_files.clear()

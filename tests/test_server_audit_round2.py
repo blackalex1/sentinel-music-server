@@ -321,3 +321,61 @@ def test_tracks_search_applies_mood_and_sort_and_csp_allows_https_media(client, 
     status_res = client.get("/api/auth/status")
     csp = status_res.headers.get("content-security-policy", "")
     assert "media-src" in csp and "https:" in csp
+
+
+def test_reject_unregistered_client_public_dl_url_and_allow_registered(client, auth_headers, sample_track, monkeypatch):
+    """Даже при публичном DNS неподтверждённый клиентский dl_url отклоняется как HTTP 400."""
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))],
+    )
+
+    forged_payload = {
+        "candidate": {
+            "candidate_id": "forged_unregistered_cand",
+            "dl_url": "https://evil-attacker.com/song.mp3",
+            "artist": "A",
+            "title": "B",
+        }
+    }
+    rep = client.post(f"/api/tracks/{sample_track.id}/replace", json=forged_payload, headers=auth_headers)
+    assert rep.status_code == 400
+    assert "недопустимый" in rep.json().get("detail", "").lower()
+
+    dl = client.post("/api/tracks/candidates/download", json=forged_payload, headers=auth_headers)
+    assert dl.status_code == 400
+
+
+def test_analyzer_handles_concurrent_track_delete_and_watcher_shared_session(db_session, tmp_path, monkeypatch):
+    """Удаление трека во время анализа не приводит к ошибке StaleDataError, а Watchdog не делит fixture-сессию с фоновым потоком."""
+    from database.db import SessionLocal
+    from recommendations.analyzer import LibraryAnalyzer
+    from streaming.watcher import MusicLibraryWatcher
+
+    tr = Track(title="Vanishing Track", artist="Ghost", duration=120.0, audio_format="mp3", file_path=str(tmp_path / "ghost.mp3"))
+    db_session.add(tr)
+    db_session.commit()
+    tid = tr.id
+
+    analyzer = LibraryAnalyzer(session_factory=SessionLocal)
+    orig_apply = analyzer._apply_audio_features
+
+    def _delete_during_apply(track_obj):
+        orig_apply(track_obj)
+        with SessionLocal() as killer:
+            killer.query(Track).filter(Track.id == tid).delete()
+            killer.commit()
+
+    monkeypatch.setattr(analyzer, "_apply_audio_features", _delete_during_apply)
+    analyzer._process_single_track(tid)
+    assert analyzer.errors_count == 0
+    db_session.expunge_all()
+
+    audio_file = tmp_path / "Watcher Artist - Safe Debounce.mp3"
+    audio_file.write_bytes(b"ID3" + b"\x00" * 128)
+    watcher_shared = MusicLibraryWatcher(music_dir=str(tmp_path), debounce_seconds=0.0, session_factory=lambda: db_session)
+    watcher_shared.queue_file(str(audio_file))
+    assert watcher_shared.process_pending_files() == 1
+    assert watcher_shared._analyze_threads == []
+    watcher_shared.stop()

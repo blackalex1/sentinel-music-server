@@ -133,10 +133,17 @@ def _strip_cross_origin_headers(headers: Dict[str, str], prev_url: str, next_url
     return cleaned
 
 
-def _resolve_authoritative_candidate(raw_candidate: Dict[str, Any]) -> Dict[str, Any]:
+_CANDIDATE_URL_CHECKS = (
+    ("dl_url", "Недопустимый или небезопасный URL источника аудио"),
+    ("preview_url", "Недопустимый или небезопасный URL предпрослушивания аудио"),
+    ("song_url", "Недопустимый или небезопасный URL страницы трека"),
+)
+
+
+def _resolve_authoritative_candidate_with_status(raw_candidate: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
     """
     Восстанавливает серверные данные кандидата из кэша плагина и очищает невалидные
-    или небезопасные клиентские переопределения.
+    или небезопасные клиентские переопределения. Возвращает `(candidate, is_authoritative)`.
     """
     cid = raw_candidate.get("candidate_id")
     protected_keys = {
@@ -151,12 +158,43 @@ def _resolve_authoritative_candidate(raw_candidate: Dict[str, Any]) -> Dict[str,
             for k, v in raw_candidate.items():
                 if k not in protected_keys and k not in merged and v is not None:
                     merged[k] = v
-            return merged
+            return merged, True
 
     sanitized = dict(raw_candidate)
     sanitized.pop("headers", None)
     sanitized.pop("can_preview", None)
-    return sanitized
+    return sanitized, False
+
+
+def _resolve_authoritative_candidate(raw_candidate: Dict[str, Any]) -> Dict[str, Any]:
+    """Восстанавливает серверные данные кандидата из кэша плагина."""
+    resolved, _ = _resolve_authoritative_candidate_with_status(raw_candidate)
+    return resolved
+
+
+def _resolve_and_validate_candidate(raw_candidate: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Разрешает кандидата через серверный кэш/плагины, отклоняет произвольные клиентские URL
+    для неподтверждённых кандидатов и проверяет все URL на SSRF.
+    """
+    candidate, is_authoritative = _resolve_authoritative_candidate_with_status(raw_candidate)
+
+    for url_key, msg in _CANDIDATE_URL_CHECKS:
+        url_val = candidate.get(url_key)
+        if url_val:
+            if not is_safe_download_url(url_val):
+                raise HTTPException(status_code=400, detail=msg)
+            if not is_authoritative:
+                raise HTTPException(status_code=400, detail="Недопустимый или неподтверждённый URL кандидата")
+
+    img_url = candidate.get("img_url")
+    if img_url and isinstance(img_url, str) and "://" in img_url:
+        if not is_safe_download_url(img_url):
+            raise HTTPException(status_code=400, detail="Недопустимый или небезопасный URL обложки")
+        if not is_authoritative:
+            raise HTTPException(status_code=400, detail="Недопустимый или неподтверждённый URL обложки кандидата")
+
+    return candidate
 
 # Высокоскоростной кэш результатов поиска плагинов (TTL 3 минуты)
 _CANDIDATES_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
@@ -287,22 +325,8 @@ async def replace_track_version(
     from streaming.scanner import extract_metadata
     from streaming.streamer import is_track_streaming, schedule_delayed_removal
 
-    # Восстановление полных серверных метаданных ДО проверки URL
-    candidate = _resolve_authoritative_candidate(payload.candidate)
-
-    # Валидация URL для защиты от SSRF
-    for url_key, msg in (
-        ("dl_url", "Недопустимый или небезопасный URL источника аудио"),
-        ("preview_url", "Недопустимый или небезопасный URL предпрослушивания аудио"),
-        ("song_url", "Недопустимый или небезопасный URL страницы трека"),
-    ):
-        url_val = candidate.get(url_key)
-        if url_val and not is_safe_download_url(url_val):
-            raise HTTPException(status_code=400, detail=msg)
-
-    img_url = candidate.get("img_url")
-    if img_url and isinstance(img_url, str) and "://" in img_url and not is_safe_download_url(img_url):
-        raise HTTPException(status_code=400, detail="Недопустимый или небезопасный URL обложки")
+    # Восстановление серверного кандидата и валидация URL (SSRF + неподтверждённые клиентские URL)
+    candidate = _resolve_and_validate_candidate(payload.candidate)
 
     old_path = track.file_path
     base_dir = os.path.dirname(old_path) if old_path and os.path.exists(os.path.dirname(old_path)) else get_music_dir()
@@ -450,22 +474,8 @@ async def download_candidate_endpoint(
     from plugin_system.manager import plugin_manager
     from streaming.scanner import extract_metadata
 
-    # Восстановление полных серверных метаданных ДО проверки URL
-    candidate = _resolve_authoritative_candidate(payload.candidate)
-
-    # Валидация URL для защиты от SSRF
-    for url_key, msg in (
-        ("dl_url", "Недопустимый или небезопасный URL источника аудио"),
-        ("preview_url", "Недопустимый или небезопасный URL предпрослушивания аудио"),
-        ("song_url", "Недопустимый или небезопасный URL страницы трека"),
-    ):
-        url_val = candidate.get(url_key)
-        if url_val and not is_safe_download_url(url_val):
-            raise HTTPException(status_code=400, detail=msg)
-
-    img_url = candidate.get("img_url")
-    if img_url and isinstance(img_url, str) and "://" in img_url and not is_safe_download_url(img_url):
-        raise HTTPException(status_code=400, detail="Недопустимый или небезопасный URL обложки")
+    # Восстановление серверного кандидата и валидация URL (SSRF + неподтверждённые клиентские URL)
+    candidate = _resolve_and_validate_candidate(payload.candidate)
 
     source = candidate.get("source", "").lower()
     fmt = re.sub(r"[^a-z0-9]", "", str(candidate.get("format", "mp3")).lower()) or "mp3"

@@ -4,6 +4,7 @@ import threading
 import concurrent.futures
 from typing import Dict, Any, Optional, Set, List
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy import func, or_, and_, not_, case
 
 from database.models import Track
@@ -68,12 +69,14 @@ class LibraryAnalyzer:
         """Останавливает фоновый анализ."""
         self._stop_event.set()
         with self._lock:
+            was_active = self.is_running or (self._thread is not None and self._thread.is_alive())
             self.is_running = False
             self._active_jobs.clear()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3.0)
             self._thread = None
-        print("[Analyzer] Фоновый анализ остановлен.")
+        if was_active:
+            print("[Analyzer] Фоновый анализ остановлен.")
 
     def _apply_audio_features(self, track: Track):
         """Извлекает аудиохарактеристики и нормализацию громкости, гарантируя валидные значения."""
@@ -134,11 +137,22 @@ class LibraryAnalyzer:
                 self.current_track = label
 
             self._apply_audio_features(track)
+            if self._stop_event.is_set():
+                db.rollback()
+                with self._lock:
+                    self._active_jobs.pop(track_id, None)
+                return
+
             sync_track_embedding_vec(db, track)
             db.commit()
 
             with self._lock:
                 self.analyzed_count += 1
+                self._active_jobs.pop(track_id, None)
+        except StaleDataError:
+            # Трек был удален из БД во время фонового анализа (например, пользователем или при очистке)
+            db.rollback()
+            with self._lock:
                 self._active_jobs.pop(track_id, None)
         except Exception as e:
             db.rollback()
@@ -210,6 +224,9 @@ class LibraryAnalyzer:
             db.commit()
             db.refresh(track)
             return track
+        except StaleDataError:
+            db.rollback()
+            return None
         except Exception as e:
             db.rollback()
             print(f"[Analyzer] Ошибка при анализе трека #{track_id}: {e}")

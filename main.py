@@ -158,14 +158,14 @@ async def lifespan(app: FastAPI):
                 print(f"[Server Startup] Автосканирование завершено: добавлено {added} новых треков")
             # Автоматический запуск фонового психоакустического анализа для неразмеченных треков
             try:
-                from recommendations.analyzer import library_analyzer
                 library_analyzer.start_analysis()
             except Exception as e:
                 print(f"[Server Startup] Фоновый запуск анализатора: {e}")
         except Exception as e:
             print(f"[Server Startup] Ошибка автосканирования: {e}")
 
-    asyncio.create_task(run_startup_scan())
+    from recommendations.analyzer import library_analyzer
+    startup_scan_task = asyncio.create_task(run_startup_scan())
 
     # Запуск фонового воркера автономного буфера новинок (Discovery Buffer & TTL Retention)
     from recommendations.buffer_manager import discovery_buffer_manager
@@ -177,6 +177,13 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if not startup_scan_task.done():
+            startup_scan_task.cancel()
+            try:
+                await startup_scan_task
+            except asyncio.CancelledError:
+                pass
+        library_analyzer.stop_analysis()
         discovery_buffer_manager.stop_worker()
         music_watcher.stop()
         await plugin_manager.shutdown()
