@@ -3,9 +3,15 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 
 from core.config import settings
 
-DATABASE_URL = settings.DATABASE_URL
-if DATABASE_URL.startswith("postgresql://"):
-    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
+def normalize_database_url(url: str) -> str:
+    """Normalize PostgreSQL URLs to explicitly use the psycopg2 driver."""
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg2://" + url[len(prefix):]
+    return url
+
+
+DATABASE_URL = normalize_database_url(settings.DATABASE_URL)
 
 if DATABASE_URL.startswith("sqlite"):
     engine = create_engine(

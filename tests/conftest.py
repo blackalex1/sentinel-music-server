@@ -57,7 +57,7 @@ elif _base_db:
 else:
     _default_test_url = f"sqlite:///{os.path.join(TEST_DATA_DIR, 'test_music.db')}"
 
-TEST_DB_URL = os.getenv("TEST_DATABASE_URL", _default_test_url)
+TEST_DB_URL = _db_mod.normalize_database_url(os.getenv("TEST_DATABASE_URL", _default_test_url))
 
 if getattr(_db_mod, "_SENTINEL_TEST_ENGINE", None) is None:
     _engine = create_engine(
