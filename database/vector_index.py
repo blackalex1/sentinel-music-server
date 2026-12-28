@@ -87,10 +87,11 @@ def sync_track_embedding_vec(db: Session, track: Track) -> None:
     sp = None
     try:
         sp = db.begin_nested()
-        db.execute(
-            text("UPDATE tracks SET embedding_vec = CAST(:vec AS vector) WHERE id = :tid"),
-            {"vec": vec_str, "tid": track.id},
-        )
+        with db.no_autoflush:
+            db.execute(
+                text("UPDATE tracks SET embedding_vec = CAST(:vec AS vector) WHERE id = :tid"),
+                {"vec": vec_str, "tid": track.id},
+            )
         sp.commit()
     except Exception:
         if sp:

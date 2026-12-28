@@ -143,6 +143,7 @@ class LibraryAnalyzer:
                     self._active_jobs.pop(track_id, None)
                 return
 
+            db.flush()
             sync_track_embedding_vec(db, track)
             db.commit()
 
@@ -220,6 +221,7 @@ class LibraryAnalyzer:
 
         try:
             self._apply_audio_features(track)
+            db.flush()
             sync_track_embedding_vec(db, track)
             db.commit()
             db.refresh(track)
