@@ -1,6 +1,8 @@
 
+import { ui } from '../../facade/index.js';
+
 function updateDynamicFilterChips(candidates) {
-  const container = document.getElementById('dynamicSourceFilterChips');
+  const container = ui.el('trackVersionsModal.dynamicSourceChips');
   if (!container) return;
   container.innerHTML = '';
 
@@ -12,7 +14,8 @@ function updateDynamicFilterChips(candidates) {
     const label = src.charAt(0).toUpperCase() + src.slice(1);
     chip.textContent = label;
     chip.addEventListener('click', () => {
-      document.querySelectorAll('.version-filter-chip').forEach(c => c.classList.remove('active'));
+      ui.all('trackVersionsModal.filterChipItems').forEach(c => c.classList.remove('active'));
+      container.querySelectorAll('.version-filter-chip').forEach(c => c.classList.remove('active'));
       chip.classList.add('active');
       currentCandidateFilter = chip.dataset.filter;
       renderCandidateList(currentCandidates, currentCandidateFilter);
@@ -26,34 +29,44 @@ function updateDynamicFilterChips(candidates) {
 
 import { state, updateState } from '../core/state.js';
 import { fetchTrackCandidates, replaceTrackWithCandidate } from '../api.js';
-import { formatTime, playTrack, applyTrackLoudnessGain } from '../player.js';
+import { formatTime, playTrack, updateTrackInfoUI, applyTrackLoudnessGain } from '../player.js';
+import { buildCoverUrl } from '../config.js';
 import { showToast, escapeHtml } from './toast.js';
 import { icon } from '../core/icons.js';
-import { isCandidatePreviewSupported, toggleCandidatePreview, stopCandidatePreview, isCandidatePlaying } from '../candidatePreview.js';
+import { isCandidatePreviewSupported, toggleCandidatePreview, stopCandidatePreview, isCandidatePlaying, parseCandidateDuration } from '../candidatePreview.js';
 
 let currentModalTrack = null;
 let currentCandidates = [];
 let currentCandidateFilter = 'all';
+let versionModalReqId = 0;
+let versionAbortController = null;
 
 /**
  * Открывает модальное окно выбора версии трека (Не та версия / Заменить).
  */
 export async function openTrackVersionModal(track) {
   stopCandidatePreview(true);
+  const reqId = ++versionModalReqId;
+  if (versionAbortController) {
+    versionAbortController.abort();
+  }
+  versionAbortController = new AbortController();
+
   currentModalTrack = track;
   currentCandidateFilter = 'all';
 
-  const modal = document.getElementById('trackVersionsModal');
-  const currentText = document.getElementById('versionCurrentText');
-  const candidatesList = document.getElementById('candidatesList');
+  const modal = ui.el('trackVersionsModal.root');
+  const currentText = ui.el('trackVersionsModal.currentText');
+  const candidatesList = ui.el('trackVersionsModal.candidatesList');
   if (!modal || !candidatesList) return;
 
-  const currentBitrate = track.bitrate ? `${track.bitrate} kbps` : '';
+  const brVal = Number(track.bitrate);
+  const currentBitrate = Number.isFinite(brVal) && brVal > 0 ? `${brVal} kbps` : '';
   const currentFmt = (track.audio_format || 'MP3').toUpperCase();
-  currentText.innerHTML = `Текущий трек: <strong>${escapeHtml(track.artist)} — ${escapeHtml(track.title)}</strong> <span class="cand-badge badge-source" style="margin-left: 6px;">${currentFmt} ${currentBitrate}</span>`;
+  currentText.innerHTML = `Текущий трек: <strong>${escapeHtml(track.artist)} — ${escapeHtml(track.title)}</strong> <span class="cand-badge badge-source" style="margin-left: 6px;">${escapeHtml(currentFmt)}${currentBitrate ? ' ' + escapeHtml(currentBitrate) : ''}</span>`;
 
   // Сброс активного фильтра в чипах
-  document.querySelectorAll('.version-filter-chip').forEach(chip => {
+  ui.all('trackVersionsModal.filterChipItems').forEach(chip => {
     chip.classList.toggle('active', chip.dataset.filter === 'all');
   });
 
@@ -64,14 +77,17 @@ export async function openTrackVersionModal(track) {
     </div>
   `;
 
-  modal.classList.add('active');
+  ui.openModalElement(modal);
 
   try {
-    const data = await fetchTrackCandidates(track.id, 10);
+    const data = await fetchTrackCandidates(track.id, 10, { signal: versionAbortController.signal });
+    if (reqId !== versionModalReqId) return;
     currentCandidates = (data && data.candidates) ? data.candidates : [];
     updateDynamicFilterChips(currentCandidates);
     renderCandidateList(currentCandidates, currentCandidateFilter);
   } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    if (reqId !== versionModalReqId) return;
     candidatesList.innerHTML = `
       <div class="candidate-empty-state">
         <div>${icon('alert', { size: 16, className: 'icon-danger' })} Ошибка поиска версий: ${escapeHtml(err.message || 'Сбой соединения')}</div>
@@ -84,7 +100,7 @@ export async function openTrackVersionModal(track) {
  * Отрисовка списка найденных версий-кандидатов с фильтрацией.
  */
 function renderCandidateList(candidates, filter = 'all') {
-  const container = document.getElementById('candidatesList');
+  const container = ui.el('trackVersionsModal.candidatesList');
   if (!container) return;
 
   const filtered = (candidates || []).filter(c => {
@@ -92,7 +108,9 @@ function renderCandidateList(candidates, filter = 'all') {
     const vType = (c.version_type || '').toLowerCase();
     const fmt = (c.format || '').toLowerCase();
     const src = (c.source || '').toLowerCase();
-    if (filter === 'flac') return fmt === 'flac' || vType.includes('flac');
+    if (filter === 'flac') {
+      return ['flac', 'wav', 'alac', 'aiff'].includes(fmt) || vType.includes('flac') || vType.includes('lossless');
+    }
     if (filter === 'explicit') return c.explicit || vType.includes('explicit');
     if (filter === 'remix') return vType.includes('remix') || vType.includes('slowed') || vType.includes('speed');
     if (filter.startsWith('source:')) {
@@ -116,15 +134,14 @@ function renderCandidateList(candidates, filter = 'all') {
     const card = document.createElement('div');
     card.className = 'candidate-card';
 
-    const vType = (cand.version_type || 'original').toLowerCase();
-    let vBadgeClass = 'badge-version-original';
-    let vLabel = cand.version_label || 'Оригинал';
+    const fmt = (cand.format || 'mp3').toLowerCase();
+    const isLossless = ['flac', 'wav', 'alac', 'aiff'].includes(fmt) || vType.includes('flac') || vType.includes('lossless');
+    const vBadgeClassBase = isLossless ? 'badge-version-flac' : 'badge-version-original';
+    let vBadgeClass = vBadgeClassBase;
+    let vLabel = isLossless ? `${fmt.toUpperCase()} Lossless` : (cand.version_label || 'Оригинал');
     if (vType.includes('explicit') || cand.explicit) {
       vBadgeClass = 'badge-version-explicit';
       vLabel = 'Explicit (18+)';
-    } else if (vType.includes('flac') || cand.format === 'flac') {
-      vBadgeClass = 'badge-version-flac';
-      vLabel = 'FLAC Lossless';
     } else if (vType.includes('slowed')) {
       vBadgeClass = 'badge-version-slowed';
       vLabel = 'Slowed';
@@ -137,9 +154,11 @@ function renderCandidateList(candidates, filter = 'all') {
     }
 
     const sourceName = cand.source_name || cand.source || 'Источник';
-    const bitrateStr = cand.bitrate ? `${cand.bitrate} kbps` : '';
-    const formatStr = (cand.format || 'MP3').toUpperCase();
-    const durationStr = cand.duration ? (typeof cand.duration === 'number' ? formatTime(cand.duration) : cand.duration) : '';
+    const brVal = Number(cand.bitrate);
+    const bitrateStr = Number.isFinite(brVal) && brVal > 0 ? `${brVal} kbps` : '';
+    const formatStr = fmt.toUpperCase();
+    const parsedDur = parseCandidateDuration(cand.duration);
+    const durationStr = parsedDur > 0 ? formatTime(parsedDur) : (typeof cand.duration === 'string' ? cand.duration.trim() : '');
 
     const canPreview = isCandidatePreviewSupported(cand);
     const isPlaying = canPreview && isCandidatePlaying(cand);
@@ -182,19 +201,20 @@ function renderCandidateList(candidates, filter = 'all') {
     const btnSelect = card.querySelector('.cand-btn-select');
     btnSelect.addEventListener('click', async (e) => {
       e.stopPropagation();
-      stopCandidatePreview();
+      stopCandidatePreview(true);
       btnSelect.disabled = true;
       btnSelect.innerHTML = `${icon('loader', { size: 13, className: 'icon-spin' })} Загрузка...`;
       try {
         const res = await replaceTrackWithCandidate(currentModalTrack.id, cand);
         showToast(`Версия трека заменена на "${cand.title}"!`, 'checkCircle');
 
-        document.getElementById('trackVersionsModal').classList.remove('active');
+        ui.closeModal('trackVersionsModal.root');
 
         if (res.track) {
+          const cacheBust = Date.now();
           Object.assign(currentModalTrack, res.track);
 
-          // Обновление строки трека в DOM
+          // Обновление строки трека и обложки в DOM
           const row = document.querySelector(`.track-row[data-id="${currentModalTrack.id}"]`);
           if (row) {
             const titleSpan = row.querySelector('.track-cell-title');
@@ -205,23 +225,32 @@ function renderCandidateList(candidates, filter = 'all') {
             if (albumDiv && res.track.album) albumDiv.textContent = res.track.album;
             const durDiv = row.querySelector('.track-cell-duration');
             if (durDiv && res.track.duration) durDiv.textContent = formatTime(res.track.duration);
+            const coverImg = row.querySelector('.track-row-cover');
+            if (coverImg) {
+              const baseCov = buildCoverUrl(res.track);
+              if (baseCov) coverImg.src = `${baseCov}${baseCov.includes('?') ? '&' : '?'}v=${cacheBust}`;
+            }
             const flacBadge = row.querySelector('.flac-badge');
-            const isNowFlac = (res.track.audio_format || '').toLowerCase() === 'flac';
-            if (isNowFlac && !flacBadge) {
-              const line = row.querySelector('.track-title-line');
-              if (line) line.insertAdjacentHTML('beforeend', '<span class="flac-badge">FLAC</span>');
-            } else if (!isNowFlac && flacBadge) {
+            const newFmt = (res.track.audio_format || '').toLowerCase();
+            const isNowLossless = ['flac', 'wav', 'alac', 'aiff'].includes(newFmt);
+            if (isNowLossless) {
+              if (flacBadge) {
+                flacBadge.textContent = newFmt.toUpperCase();
+              } else {
+                const line = row.querySelector('.track-title-line');
+                if (line) line.insertAdjacentHTML('beforeend', `<span class="flac-badge">${escapeHtml(newFmt.toUpperCase())}</span>`);
+              }
+            } else if (flacBadge) {
               flacBadge.remove();
             }
           }
 
-          // Если заменяемый трек сейчас играет или выбран в плеере
+          // Если заменяемый трек сейчас играет или на паузе в плеере — полностью перезагружаем поток и UI
           if (state.currentTrack && state.currentTrack.id === currentModalTrack.id) {
-            const wasPlaying = state.isPlaying;
+            const wasPlaying = Boolean(state.isPlaying);
             const updated = { ...state.currentTrack, ...res.track };
             updateState('currentTrack', updated);
 
-            // Обновляем трек в очереди воспроизведения
             if (Array.isArray(state.queue)) {
               const qIdx = state.queue.findIndex(t => t.id === currentModalTrack.id);
               if (qIdx >= 0) {
@@ -229,12 +258,14 @@ function renderCandidateList(candidates, filter = 'all') {
               }
             }
 
-            // Перезапускаем воспроизведение нового файла с начала
-            if (wasPlaying) {
-              playTrack(updated, null, state.isStreamActive);
-            } else {
-              applyTrackLoudnessGain(updated);
+            await playTrack(updated, null, Boolean(state.isStreamActive), wasPlaying, 0);
+            updateTrackInfoUI(updated);
+            const playerCover = ui.el('player.trackCover');
+            if (playerCover && playerCover.getAttribute('src')) {
+              const baseCov = buildCoverUrl(updated);
+              if (baseCov) playerCover.src = `${baseCov}${baseCov.includes('?') ? '&' : '?'}v=${cacheBust}`;
             }
+            window.dispatchEvent(new CustomEvent('queue:updated'));
           }
         }
       } catch (err) {
@@ -249,21 +280,29 @@ function renderCandidateList(candidates, filter = 'all') {
 }
 
 export function setupTrackVersionFilters() {
-  document.getElementById('versionFilterChips')?.addEventListener('click', (e) => {
-    const chip = e.target.closest('.version-filter-chip');
-    if (!chip) return;
-    stopCandidatePreview();
-    document.querySelectorAll('.version-filter-chip').forEach(c => c.classList.remove('active'));
-    chip.classList.add('active');
-    currentCandidateFilter = chip.dataset.filter;
-    renderCandidateList(currentCandidates, currentCandidateFilter);
+  const chipsContainer = ui.el('trackVersionsModal.filterChips');
+  if (chipsContainer) {
+    chipsContainer.addEventListener('click', (e) => {
+      const chip = e.target.closest('.version-filter-chip');
+      if (!chip) return;
+      stopCandidatePreview(true);
+      chipsContainer.querySelectorAll('.version-filter-chip').forEach(c => c.classList.remove('active'));
+      chip.classList.add('active');
+      currentCandidateFilter = chip.dataset.filter;
+      renderCandidateList(currentCandidates, currentCandidateFilter);
+    });
+  }
+
+  ui.on('trackVersionsModal.closeBtn', 'click', () => {
+    stopCandidatePreview(true);
+    ui.closeModal('trackVersionsModal.root');
   });
 
-  const modal = document.getElementById('trackVersionsModal');
+  const modal = ui.el('trackVersionsModal.root');
   if (modal) {
     modal.addEventListener('click', (e) => {
-      if (e.target === modal || e.target.classList.contains('btn-secondary')) {
-        stopCandidatePreview();
+      if (e.target === modal) {
+        stopCandidatePreview(true);
       }
     });
   }

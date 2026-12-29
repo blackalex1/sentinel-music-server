@@ -10,6 +10,18 @@ import { showToast, escapeHtml } from './toast.js';
 import { openTrackContextMenu } from './dialogs/contextMenu.js';
 import { toggleLikeAction } from './reactions.js';
 import { icon } from '../core/icons.js';
+import { ui } from '../../facade/index.js';
+
+const TRACK_CONTAINER_FACADE_MAP = {
+  mainTracksContainer: 'mainView.tracksContainer',
+  tracksTableContainer: 'tracksView.tableContainer',
+  playlistTracksContainer: 'playlistsView.tracksContainer'
+};
+
+function resolveTrackContainer(containerId) {
+  const uiKey = TRACK_CONTAINER_FACADE_MAP[containerId];
+  return uiKey ? ui.el(uiKey) : document.getElementById(containerId);
+}
 
 const PAGE_SIZE = 50;
 let libraryOffset = 0;
@@ -18,6 +30,8 @@ let hasMoreLibraryTracks = true;
 let isLoadingMoreTracks = false;
 let tracksScrollObserver = null;
 let currentLibraryMood = 'all';
+let libraryRequestId = 0;
+let libraryAbortController = null;
 
 let mainMoodTracks = [];
 let mainTracksOffset = 0;
@@ -26,6 +40,8 @@ let hasMoreMainTracks = true;
 let isLoadingMoreMainTracks = false;
 let currentMainMood = 'default';
 let mainTracksScrollObserver = null;
+let mainRequestId = 0;
+let mainAbortController = null;
 
 const MOOD_TITLES = {
   default: 'Недавно добавленные треки',
@@ -42,14 +58,14 @@ export function getCurrentLibraryMood() {
 
 export function syncLibraryMoodChips(mood) {
   currentLibraryMood = mood || 'all';
-  const chips = document.querySelectorAll('.tracks-mood-chip');
+  const chips = ui.all('tracksView.moodChips');
   chips.forEach(chip => {
     chip.classList.toggle('active', chip.dataset.mood === currentLibraryMood);
   });
 }
 
 export function initLibraryMoodChips() {
-  const bar = document.getElementById('tracksMoodBar');
+  const bar = ui.el('tracksView.moodBar');
   if (!bar) return;
 
   bar.addEventListener('click', (e) => {
@@ -58,6 +74,10 @@ export function initLibraryMoodChips() {
     const mood = chip.dataset.mood || 'all';
     if (mood === currentLibraryMood) return;
     syncLibraryMoodChips(mood);
+    if (state.searchQuery && state.searchQuery.trim().length >= 2) {
+      window.dispatchEvent(new CustomEvent('search:mood-filter', { detail: { mood } }));
+      return;
+    }
     loadLibraryTracks(true, false, mood);
   });
 }
@@ -97,8 +117,8 @@ export function setHasMoreLibraryTracks(val) {
 }
 
 export function syncMoodCardsActiveState(mood) {
-  const cards = document.querySelectorAll('.mood-collection-card');
-  const btnAll = document.getElementById('btnMoodAll');
+  const cards = ui.all('mainView.moodCards');
+  const btnAll = ui.el('mainView.moodAllBtn');
   const isDefault = !mood || mood === 'default' || mood === 'all';
 
   if (btnAll) {
@@ -122,10 +142,10 @@ function formatTrackCount(count) {
 export async function loadMoodCollectionCounts() {
   const moods = ['energy', 'chill', 'happy', 'sad'];
   const countEls = {
-    energy: document.getElementById('countMoodEnergy'),
-    chill: document.getElementById('countMoodChill'),
-    happy: document.getElementById('countMoodHappy'),
-    sad: document.getElementById('countMoodSad')
+    energy: ui.el('mainView.countEnergy'),
+    chill: ui.el('mainView.countChill'),
+    happy: ui.el('mainView.countHappy'),
+    sad: ui.el('mainView.countSad')
   };
 
   try {
@@ -150,8 +170,8 @@ export async function loadMoodCollectionCounts() {
 }
 
 export function initMoodCollectionsUI() {
-  const cards = document.querySelectorAll('.mood-collection-card');
-  const btnAll = document.getElementById('btnMoodAll');
+  const cards = ui.all('mainView.moodCards');
+  const btnAll = ui.el('mainView.moodAllBtn');
 
   cards.forEach(card => {
     card.addEventListener('click', (e) => {
@@ -188,6 +208,13 @@ export function initMoodCollectionsUI() {
 }
 
 export async function loadMainViewTracks(mood = 'default') {
+  const reqId = ++mainRequestId;
+  if (mainAbortController) {
+    mainAbortController.abort();
+  }
+  mainAbortController = new AbortController();
+  const signal = mainAbortController.signal;
+
   currentMainMood = mood;
   mainTracksOffset = 0;
   hasMoreMainTracks = true;
@@ -196,10 +223,10 @@ export async function loadMainViewTracks(mood = 'default') {
   disconnectMainTracksScrollObserver();
   syncMoodCardsActiveState(mood);
 
-  const container = document.getElementById('mainTracksContainer');
-  const titleEl = document.getElementById('mainTracksTitle');
-  const actionsEl = document.getElementById('mainTracksActions');
-  const sentinel = document.getElementById('mainTracksScrollSentinel');
+  const container = ui.el('mainView.tracksContainer');
+  const titleEl = ui.el('mainView.tracksTitle');
+  const actionsEl = ui.el('mainView.tracksActions');
+  const sentinel = ui.el('mainView.scrollSentinel');
   if (!container) return;
 
   const baseTitle = MOOD_TITLES[mood] || 'Недавно добавленные треки';
@@ -217,9 +244,10 @@ export async function loadMainViewTracks(mood = 'default') {
 
   try {
     const [countData, tracks] = await Promise.all([
-      fetchTracksCount(mood),
-      fetchRecentTracks(PAGE_SIZE, mood, 0)
+      fetchTracksCount(mood, { signal }),
+      fetchRecentTracks(PAGE_SIZE, mood, 0, { signal })
     ]);
+    if (reqId !== mainRequestId) return;
 
     totalMainTracksCount = countData && typeof countData.count === 'number' ? countData.count : (tracks ? tracks.length : 0);
 
@@ -244,6 +272,8 @@ export async function loadMainViewTracks(mood = 'default') {
     renderTracksTable(mainMoodTracks, 'mainTracksContainer');
     setupMainInfiniteScroll();
   } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    if (reqId !== mainRequestId) return;
     console.error('Ошибка загрузки треков категории:', err);
     container.innerHTML = '<div style="color: var(--text-muted); padding: 30px; text-align: center;">Не удалось загрузить треки</div>';
   }
@@ -252,8 +282,15 @@ export async function loadMainViewTracks(mood = 'default') {
 export const loadRecentTracks = () => loadMainViewTracks(state.streamMood || 'default');
 
 export async function loadLibraryTracks(reset = true, soft = false, mood = currentLibraryMood) {
-  const container = document.getElementById('tracksTableContainer');
+  const container = ui.el('tracksView.tableContainer');
   if (!container) return;
+
+  const reqId = ++libraryRequestId;
+  if (libraryAbortController) {
+    libraryAbortController.abort();
+  }
+  libraryAbortController = new AbortController();
+  const signal = libraryAbortController.signal;
 
   currentLibraryMood = mood || 'all';
   syncLibraryMoodChips(currentLibraryMood);
@@ -272,14 +309,15 @@ export async function loadLibraryTracks(reset = true, soft = false, mood = curre
 
   try {
     const [countData, tracks] = await Promise.all([
-      fetchTracksCount(effectiveMood),
-      fetchTracks('', PAGE_SIZE, 0, 'recent', effectiveMood)
+      fetchTracksCount(effectiveMood, { signal }),
+      fetchTracks('', PAGE_SIZE, 0, 'recent', effectiveMood, { signal })
     ]);
+    if (reqId !== libraryRequestId) return;
 
     totalTracksCount = countData && typeof countData.count === 'number' ? countData.count : tracks.length;
     updateState('tracks', tracks);
 
-    const titleEl = document.getElementById('tracksViewTitle');
+    const titleEl = ui.el('tracksView.title');
     const moodNames = {
       energy: 'Бодрое',
       chill: 'Спокойное',
@@ -301,6 +339,8 @@ export async function loadLibraryTracks(reset = true, soft = false, mood = curre
     loadMainViewTracks(state.streamMood || 'default');
     loadMoodCollectionCounts();
   } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    if (reqId !== libraryRequestId) return;
     console.error('Ошибка загрузки фонотеки:', err);
     if (container && !soft) {
       container.innerHTML = '<div style="color: var(--text-muted); padding: 40px; text-align: center;">Не удалось загрузить коллекцию треков</div>';
@@ -309,7 +349,7 @@ export async function loadLibraryTracks(reset = true, soft = false, mood = curre
 }
 
 export function renderTracksTable(tracks, containerId) {
-  const container = document.getElementById(containerId);
+  const container = resolveTrackContainer(containerId);
   if (!container) return;
 
   if (!tracks || tracks.length === 0) {
@@ -336,7 +376,7 @@ export function renderTracksTable(tracks, containerId) {
     <div class="track-rows-list"></div>
   `;
 
-  const sentinel = document.getElementById('tracksScrollSentinel');
+  const sentinel = ui.el('tracksView.scrollSentinel');
   if (sentinel) {
     if (isMainLibrary) {
       sentinel.style.display = 'flex';
@@ -418,7 +458,7 @@ export function appendTrackRowsElements(tracks, rowsList, startIndex = 0, fullLi
 let scrollListenerBound = false;
 
 function handleContentScroll() {
-  const scrollArea = document.getElementById('contentArea');
+  const scrollArea = ui.el('app.contentArea');
   if (!scrollArea) return;
 
   // Если прокручено до нижних 500px - подгружаем следующую порцию
@@ -439,8 +479,8 @@ export async function loadMoreTracks() {
   if (isLoadingMoreTracks || !hasMoreLibraryTracks) return;
   if (state.currentView !== 'tracks' || state.searchQuery || state.activePlaylist) return;
 
-  const rowsList = document.querySelector('#tracksTableContainer .track-rows-list');
-  const sentinel = document.getElementById('tracksScrollSentinel');
+  const rowsList = ui.el('tracksView.tableContainer')?.querySelector('.track-rows-list');
+  const sentinel = ui.el('tracksView.scrollSentinel');
   if (!rowsList) return;
 
   isLoadingMoreTracks = true;
@@ -491,8 +531,8 @@ export async function loadMoreTracks() {
 export function setupInfiniteScroll() {
   disconnectTracksScrollObserver();
 
-  const sentinel = document.getElementById('tracksScrollSentinel');
-  const scrollArea = document.getElementById('contentArea');
+  const sentinel = ui.el('tracksView.scrollSentinel');
+  const scrollArea = ui.el('app.contentArea');
   if (!scrollArea) return;
 
   // 1. Устанавливаем гарантированный слушатель скролла на контейнер контента
@@ -535,8 +575,8 @@ export async function loadMoreMainTracks() {
   if (isLoadingMoreMainTracks || !hasMoreMainTracks) return;
   if (state.currentView !== 'main') return;
 
-  const rowsList = document.querySelector('#mainTracksContainer .track-rows-list');
-  const sentinel = document.getElementById('mainTracksScrollSentinel');
+  const rowsList = ui.el('mainView.tracksContainer')?.querySelector('.track-rows-list');
+  const sentinel = ui.el('mainView.scrollSentinel');
   if (!rowsList) return;
 
   isLoadingMoreMainTracks = true;
@@ -586,8 +626,8 @@ export async function loadMoreMainTracks() {
 export function setupMainInfiniteScroll() {
   disconnectMainTracksScrollObserver();
 
-  const sentinel = document.getElementById('mainTracksScrollSentinel');
-  const scrollArea = document.getElementById('contentArea');
+  const sentinel = ui.el('mainView.scrollSentinel');
+  const scrollArea = ui.el('app.contentArea');
   if (!scrollArea || !sentinel) return;
 
   if (!scrollListenerBound) {
@@ -663,24 +703,35 @@ window.addEventListener('track:deleted', (e) => {
     }, 250);
   });
 
-  // 2. Обновление локального массива треков
+  // 2. Обновление локального массива треков и курсора пагинации libraryOffset
+  let wasRemovedFromLibrary = false;
   if (Array.isArray(state.tracks)) {
-    updateState('tracks', state.tracks.filter(t => t.id !== trackId));
+    const prevLen = state.tracks.length;
+    const filtered = state.tracks.filter(t => t.id !== trackId);
+    wasRemovedFromLibrary = filtered.length < prevLen;
+    updateState('tracks', filtered);
+    if (wasRemovedFromLibrary && libraryOffset > 0) {
+      libraryOffset = Math.max(0, libraryOffset - 1);
+    }
   }
 
-  // 3. Обновление счетчиков коллекции
+  // 3. Обновление счетчиков коллекции и активного плейлиста
   if (!state.activePlaylist) {
-    totalTracksCount = Math.max(0, totalTracksCount - 1);
-    const titleEl = document.getElementById('tracksViewTitle');
+    if (wasRemovedFromLibrary) {
+      totalTracksCount = Math.max(0, totalTracksCount - 1);
+    }
+    const titleEl = ui.el('tracksView.title');
     if (titleEl && !state.searchQuery) {
-      titleEl.textContent = `Коллекция треков (${totalTracksCount.toLocaleString('ru-RU')} треков)`;
+      const moodNames = { energy: 'Бодрое', chill: 'Спокойное', happy: 'Радостное', sad: 'Грустное' };
+      const titleSuffix = moodNames[currentLibraryMood] ? ` · ${moodNames[currentLibraryMood]}` : '';
+      titleEl.textContent = `Коллекция треков${titleSuffix} (${totalTracksCount.toLocaleString('ru-RU')} треков)`;
     }
   } else if (state.activePlaylist) {
     if (Array.isArray(state.activePlaylist.tracks)) {
       state.activePlaylist.tracks = state.activePlaylist.tracks.filter(t => t.id !== trackId);
-      const titleEl = document.getElementById('tracksViewTitle');
-      if (titleEl) {
-        titleEl.innerHTML = `${icon('folder', { size: 18 })} ${escapeHtml(state.activePlaylist.title)} <span style="font-size: 0.88rem; font-weight: 500; color: var(--text-secondary); margin-left: 10px;">${state.activePlaylist.tracks.length} треков</span>`;
+      const plTitleEl = ui.el('playlistsView.detailTitle') || ui.el('tracksView.title');
+      if (plTitleEl) {
+        plTitleEl.innerHTML = `<span style="display: inline-flex; align-items: center; gap: 8px;">${icon('folder', { size: 20 })} <span>${escapeHtml(state.activePlaylist.title)}</span></span> <span style="font-size: 0.88rem; font-weight: 500; color: var(--text-secondary); margin-left: 10px;">${state.activePlaylist.tracks.length} треков</span>`;
       }
     }
   }
@@ -691,7 +742,7 @@ window.addEventListener('track:removed-from-playlist', (e) => {
   const trackId = e.detail?.trackId;
   if (!trackId) return;
 
-  document.querySelectorAll(`#tracksTableContainer .track-row[data-id="${trackId}"]`).forEach(row => {
+  [ui.el('playlistsView.tracksContainer'), ui.el('tracksView.tableContainer')].filter(Boolean).flatMap(c => [...c.querySelectorAll(`.track-row[data-id="${trackId}"]`)]).forEach(row => {
     row.style.transition = 'all 0.25s ease';
     row.style.opacity = '0';
     row.style.transform = 'translateX(-20px)';
@@ -703,14 +754,17 @@ window.addEventListener('track:removed-from-playlist', (e) => {
   if (state.activePlaylist && Array.isArray(state.activePlaylist.tracks)) {
     state.activePlaylist.tracks = state.activePlaylist.tracks.filter(t => t.id !== trackId);
     updateState('tracks', state.activePlaylist.tracks);
-    const titleEl = document.getElementById('tracksViewTitle');
-    if (titleEl) {
-      titleEl.innerHTML = `${icon('folder', { size: 18 })} ${escapeHtml(state.activePlaylist.title)} <span style="font-size: 0.88rem; font-weight: 500; color: var(--text-secondary); margin-left: 10px;">${state.activePlaylist.tracks.length} треков</span>`;
+    const plTitleEl = ui.el('playlistsView.detailTitle') || ui.el('tracksView.title');
+    if (plTitleEl) {
+      plTitleEl.innerHTML = `<span style="display: inline-flex; align-items: center; gap: 8px;">${icon('folder', { size: 20 })} <span>${escapeHtml(state.activePlaylist.title)}</span></span> <span style="font-size: 0.88rem; font-weight: 500; color: var(--text-secondary); margin-left: 10px;">${state.activePlaylist.tracks.length} треков</span>`;
     }
   }
 });
 
 window.addEventListener('library:reload', () => {
+  if (state.searchQuery && state.searchQuery.trim().length >= 2) {
+    return;
+  }
   loadLibraryTracks();
 });
 
@@ -720,8 +774,8 @@ window.addEventListener('view:changed', (e) => {
   disconnectMainTracksScrollObserver();
 
   if (viewName === 'tracks' && shouldReload) {
-    const searchInput = document.getElementById('searchInput');
-    const searchClear = document.getElementById('searchClear');
+    const searchInput = ui.el('header.searchInput');
+    const searchClear = ui.el('header.searchClear');
     if (searchInput && searchInput.value) {
       searchInput.value = '';
     }
@@ -733,7 +787,7 @@ window.addEventListener('view:changed', (e) => {
       window.dispatchEvent(new CustomEvent('search:cleared'));
     }
 
-    const titleEl = document.getElementById('tracksViewTitle');
+    const titleEl = ui.el('tracksView.title');
     if (titleEl) titleEl.textContent = 'Коллекция треков';
     updateState('activePlaylist', null);
     loadLibraryTracks();

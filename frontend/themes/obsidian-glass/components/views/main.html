@@ -1,0 +1,104 @@
+<section id="viewMain" data-ui="mainView.root" data-ui-kind="view">
+  <div class="mood-collections-section">
+    <div class="mood-section-header">
+      <div>
+        <h2 class="mood-section-title">Подборки по настроению</h2>
+        <p class="mood-section-subtitle">Ваша фонотека по результатам психоакустического анализа</p>
+      </div>
+      <button class="mood-all-chip active" id="btnMoodAll" data-ui="mainView.moodAllBtn" data-ui-kind="action" data-ui-variant="chip" data-mood="default" title="Показать все недавно добавленные треки коллекции">
+        <span data-icon="sparkles" data-icon-size="14"></span> <span>Все треки</span>
+      </button>
+    </div>
+
+    <div class="stream-analytics-banner" id="streamAnalyticsBanner" data-ui="mainView.analyticsBanner" data-ui-kind="container">
+      <div class="analytics-info">
+        <div class="analytics-title-row">
+          <span id="analyticsStatusText" data-ui="mainView.analyticsStatusText" data-ui-kind="text">Анализ фонотеки: загрузка...</span>
+          <button class="btn-analytics-action" id="btnStartAnalytics" data-ui="mainView.startAnalyticsBtn" data-ui-kind="action" data-ui-variant="secondary" data-ui-size="sm" style="display: none;">
+            <span data-icon="zap" data-icon-size="14"></span> <span>Запустить анализ</span>
+          </button>
+        </div>
+        <div class="analytics-moods" id="analyticsMoodsText" data-ui="mainView.analyticsMoodsText" data-ui-kind="text"></div>
+      </div>
+      <div class="analytics-progress-bar">
+        <div class="analytics-progress-fill" id="analyticsProgressFill" data-ui="mainView.analyticsProgressFill" data-ui-kind="progress" style="width: 0%;"></div>
+      </div>
+    </div>
+
+    <div class="mood-cards-grid">
+      <div class="mood-collection-card mood-card-energy" data-mood="energy" data-ui="mainView.moodCards" data-ui-kind="collection" role="button" tabindex="0">
+        <div class="mood-card-glow"></div>
+        <div class="mood-card-header">
+          <div class="mood-badge-icon"><span data-icon="flame" data-icon-size="24"></span></div>
+          <button class="mood-quick-play-btn" data-mood="energy" data-ui="mainView.moodPlayButtons" data-ui-kind="collection" title="Слушать микс бодрых треков">
+            <span data-icon="play" data-icon-size="18"></span>
+          </button>
+        </div>
+        <div class="mood-card-content">
+          <div class="mood-card-title">Бодрое</div>
+          <div class="mood-card-desc">Высокий темп и мощная динамика</div>
+          <div class="mood-card-count" id="countMoodEnergy" data-ui="mainView.countEnergy" data-ui-kind="text">Загрузка...</div>
+        </div>
+      </div>
+
+      <div class="mood-collection-card mood-card-chill" data-mood="chill" data-ui="mainView.moodCards" data-ui-kind="collection" role="button" tabindex="0">
+        <div class="mood-card-glow"></div>
+        <div class="mood-card-header">
+          <div class="mood-badge-icon"><span data-icon="moon" data-icon-size="24"></span></div>
+          <button class="mood-quick-play-btn" data-mood="chill" data-ui="mainView.moodPlayButtons" data-ui-kind="collection" title="Слушать микс спокойных треков">
+            <span data-icon="play" data-icon-size="18"></span>
+          </button>
+        </div>
+        <div class="mood-card-content">
+          <div class="mood-card-title">Спокойное</div>
+          <div class="mood-card-desc">Плавный ритм для отдыха и фокуса</div>
+          <div class="mood-card-count" id="countMoodChill" data-ui="mainView.countChill" data-ui-kind="text">Загрузка...</div>
+        </div>
+      </div>
+
+      <div class="mood-collection-card mood-card-happy" data-mood="happy" data-ui="mainView.moodCards" data-ui-kind="collection" role="button" tabindex="0">
+        <div class="mood-card-glow"></div>
+        <div class="mood-card-header">
+          <div class="mood-badge-icon"><span data-icon="sun" data-icon-size="24"></span></div>
+          <button class="mood-quick-play-btn" data-mood="happy" data-ui="mainView.moodPlayButtons" data-ui-kind="collection" title="Слушать микс радостных треков">
+            <span data-icon="play" data-icon-size="18"></span>
+          </button>
+        </div>
+        <div class="mood-card-content">
+          <div class="mood-card-title">Радостное</div>
+          <div class="mood-card-desc">Мажорный вайб и светлая атмосфера</div>
+          <div class="mood-card-count" id="countMoodHappy" data-ui="mainView.countHappy" data-ui-kind="text">Загрузка...</div>
+        </div>
+      </div>
+
+      <div class="mood-collection-card mood-card-sad" data-mood="sad" data-ui="mainView.moodCards" data-ui-kind="collection" role="button" tabindex="0">
+        <div class="mood-card-glow"></div>
+        <div class="mood-card-header">
+          <div class="mood-badge-icon"><span data-icon="cloudRain" data-icon-size="24"></span></div>
+          <button class="mood-quick-play-btn" data-mood="sad" data-ui="mainView.moodPlayButtons" data-ui-kind="collection" title="Слушать микс грустных треков">
+            <span data-icon="play" data-icon-size="18"></span>
+          </button>
+        </div>
+        <div class="mood-card-content">
+          <div class="mood-card-title">Грустное</div>
+          <div class="mood-card-desc">Глубокое и задумчивое звучание</div>
+          <div class="mood-card-count" id="countMoodSad" data-ui="mainView.countSad" data-ui-kind="text">Загрузка...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="tracks-view-header" style="margin-bottom: 12px;">
+    <h2 style="font-size: 1.3rem; font-weight: 800; margin: 0;" id="mainTracksTitle" data-ui="mainView.tracksTitle" data-ui-kind="text">Недавно добавленные треки</h2>
+    <div class="tracks-header-actions" id="mainTracksActions" data-ui="mainView.tracksActions" data-ui-kind="container" style="display: none;">
+      <button class="btn-primary" id="btnPlayAllMainTracks" data-ui="mainView.playAllBtn" data-ui-kind="action" data-ui-variant="primary" title="Воспроизвести подборку сначала">
+        <span data-icon="play" data-icon-size="16"></span> <span>Слушать всё</span>
+      </button>
+      <button class="btn-secondary" id="btnShuffleMainTracks" data-ui="mainView.shuffleBtn" data-ui-kind="action" data-ui-variant="secondary" title="Перемешать треки категории">
+        <span data-icon="shuffle" data-icon-size="16"></span> <span>Перемешать</span>
+      </button>
+    </div>
+  </div>
+  <div class="track-table-container" id="mainTracksContainer" data-ui="mainView.tracksContainer" data-ui-kind="list"></div>
+  <div id="mainTracksScrollSentinel" data-ui="mainView.scrollSentinel" data-ui-kind="container" class="tracks-scroll-sentinel" style="display: none;"></div>
+</section>

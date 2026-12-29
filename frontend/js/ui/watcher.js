@@ -7,6 +7,7 @@ import { fetchWatcherStatus } from '../api.js';
 import { showToast } from './toast.js';
 import { loadRecentTracks, loadLibraryTracks, setTotalTracksCount, loadMoodCollectionCounts } from './trackList.js';
 import { loadDuplicates } from './duplicates.js';
+import { ui } from '../../facade/index.js';
 
 let lastKnownTracksCount = null;
 
@@ -15,8 +16,8 @@ export function setupWatcherPolling() {
     if (!state.isAuthenticated) return;
     try {
       const status = await fetchWatcherStatus();
-      const dot = document.getElementById('watcherStatusDot');
-      const label = document.getElementById('watcherStatusLabel');
+      const dot = ui.el('app.watcherStatusDot');
+      const label = ui.el('app.watcherStatusLabel');
 
       if (status && status.running) {
         if (dot) dot.style.background = '#00d26a';
@@ -32,10 +33,7 @@ export function setupWatcherPolling() {
           setTotalTracksCount(status.total_tracks);
 
           // Обновляем заголовок счетчика треков
-          const titleEl = document.getElementById('tracksViewTitle');
-          if (titleEl) {
-            titleEl.textContent = `Коллекция треков (${status.total_tracks.toLocaleString('ru-RU')} треков)`;
-          }
+          ui.setText('tracksView.title', `Коллекция треков (${status.total_tracks.toLocaleString('ru-RU')} треков)`);
 
           // Показываем уведомление (Toast)
           if (status.last_track && status.last_track.title) {
@@ -52,7 +50,7 @@ export function setupWatcherPolling() {
 
           // Если сейчас открыта страница всей коллекции и нет активного поиска/плейлиста —
           // мягко обновляем треки, чтобы новинки появились вверху
-          const tracksSection = document.getElementById('viewTracks');
+          const tracksSection = ui.el('tracksView.root');
           if (tracksSection && tracksSection.style.display !== 'none' && !state.searchQuery && !state.activePlaylist) {
             await loadLibraryTracks(true, true);
           }

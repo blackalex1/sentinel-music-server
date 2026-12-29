@@ -47,7 +47,8 @@ def _ensure_database_schema_and_migrations() -> None:
                 "ADD COLUMN IF NOT EXISTS loudness_lufs FLOAT, "
                 "ADD COLUMN IF NOT EXISTS gain_db FLOAT, "
                 "ADD COLUMN IF NOT EXISTS peak_db FLOAT, "
-                "ADD COLUMN IF NOT EXISTS is_discovery BOOLEAN DEFAULT FALSE;"
+                "ADD COLUMN IF NOT EXISTS is_discovery BOOLEAN DEFAULT FALSE, "
+                "ADD COLUMN IF NOT EXISTS analysis_error VARCHAR;"
             ))
             conn.execute(text("CREATE INDEX IF NOT EXISTS idx_tracks_is_discovery ON tracks (is_discovery);"))
             conn.execute(text("ALTER TABLE playlists ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;"))
@@ -67,6 +68,7 @@ def _ensure_database_schema_and_migrations() -> None:
                 ("gain_db", "FLOAT"),
                 ("peak_db", "FLOAT"),
                 ("is_discovery", "BOOLEAN DEFAULT 0"),
+                ("analysis_error", "TEXT"),
             ):
                 if col_name not in track_cols:
                     conn.execute(text(f"ALTER TABLE tracks ADD COLUMN {col_name} {col_type};"))
@@ -283,13 +285,37 @@ plugin_manager.mount_plugin_routers(app)
 # Подключение фронтенда (Web / Tauri WebView)
 frontend_dir = os.path.join(os.path.dirname(__file__), "frontend")
 if os.path.exists(frontend_dir):
+    from fastapi import Request
     from fastapi.responses import FileResponse, RedirectResponse
+    from core.themes import resolve_theme_id, get_theme_entry_path
+
+    def _serve_themed_entry(request: Request, page: str, fallback_rel: str):
+        requested_theme = request.query_params.get("theme") or request.cookies.get("sentinel_ui_theme")
+        theme_id = resolve_theme_id(requested_theme)
+        custom_entry = get_theme_entry_path(theme_id, page)
+        target_path = str(custom_entry) if custom_entry else os.path.join(frontend_dir, fallback_rel)
+        if os.path.exists(target_path):
+            res = FileResponse(target_path)
+            res.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            res.headers["Pragma"] = "no-cache"
+            res.headers["Expires"] = "0"
+            return res
+        return None
+
+    @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+    @app.api_route("/index.html", methods=["GET", "HEAD"], include_in_schema=False)
+    async def index_page(request: Request):
+        res = _serve_themed_entry(request, "index.html", "index.html")
+        if res is not None:
+            return res
+        return RedirectResponse(url="/login")
 
     @app.api_route("/login", methods=["GET", "HEAD"], include_in_schema=False)
-    async def login_page():
-        login_path = os.path.join(frontend_dir, "login.html")
-        if os.path.exists(login_path):
-            return FileResponse(login_path)
+    @app.api_route("/login.html", methods=["GET", "HEAD"], include_in_schema=False)
+    async def login_page(request: Request):
+        res = _serve_themed_entry(request, "login.html", "login.html")
+        if res is not None:
+            return res
         return RedirectResponse(url="/")
 
     app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="frontend")

@@ -1,5 +1,5 @@
 /**
- * Модуль элементов управления плеером и профилем пользователя.
+ * Модуль элементов управления плеером и профилем пользователя (через UI-фасад).
  */
 
 import { state, updateState } from '../core/state.js';
@@ -9,132 +9,106 @@ import {
   nextTrack,
   prevTrack,
   seekPercentage,
+  previewTimelinePercentage,
+  setTimelineDragging,
   setVolume,
   toggleMute,
   toggleShuffle,
   toggleRepeat,
-  playShuffleTracks,
-  toggleLoudnessNormalization
+  playShuffleTracks
 } from '../player.js';
-import { sendReaction, apiLogout } from '../api.js';
+import { apiLogout } from '../api.js';
 import { clearAuthToken } from '../config.js';
-import { showAuthModal } from './dialogs/modals.js';
 import { showToast } from './toast.js';
 import { showConfirm } from './dialogs/notifications.js';
-import { icon } from '../core/icons.js';
 import { getMainMoodTracks, getCurrentMainMood, getCurrentLibraryMood } from './trackList.js';
 import { toggleLikeAction, toggleDislikeAction, syncTrackReactionUI } from './reactions.js';
 import { toggleEqualizerModal } from './dialogs/equalizer.js';
 import { openTrackVersionModal } from './trackVersions.js';
+import { bindInteractiveSlider } from './slider.js';
+import { ui } from '../../facade/index.js';
 
 export function setupPlayerControls() {
-  const btnPlay = document.getElementById('ctrlPlayBtn');
-  const btnNext = document.getElementById('ctrlNextBtn');
-  const btnPrev = document.getElementById('ctrlPrevBtn');
-  const btnShuffle = document.getElementById('btnShuffle');
-  const btnRepeat = document.getElementById('btnRepeat');
-  const timelineBar = document.getElementById('timelineBar');
-  const volumeSlider = document.getElementById('volumeSlider');
-  const btnVolumeIcon = document.getElementById('btnVolumeIcon');
-  const btnLoudnessNorm = document.getElementById('btnLoudnessNorm');
-  const btnPlayerEqualizer = document.getElementById('btnPlayerEqualizer');
+  ui.on('player.playBtn', 'click', togglePlay);
+  ui.on('player.nextBtn', 'click', nextTrack);
+  ui.on('player.prevBtn', 'click', prevTrack);
+  ui.on('player.shuffleBtn', 'click', toggleShuffle);
+  ui.on('player.repeatBtn', 'click', toggleRepeat);
+  ui.on('player.equalizerBtn', 'click', toggleEqualizerModal);
+  ui.on('player.volumeBtn', 'click', toggleMute);
 
-  if (btnPlay) btnPlay.addEventListener('click', togglePlay);
-  if (btnNext) btnNext.addEventListener('click', nextTrack);
-  if (btnPrev) btnPrev.addEventListener('click', prevTrack);
-  if (btnShuffle) btnShuffle.addEventListener('click', toggleShuffle);
-  if (btnRepeat) btnRepeat.addEventListener('click', toggleRepeat);
-  if (btnLoudnessNorm) btnLoudnessNorm.addEventListener('click', toggleLoudnessNormalization);
-  if (btnPlayerEqualizer) btnPlayerEqualizer.addEventListener('click', toggleEqualizerModal);
-
+  const timelineBar = ui.el('player.timelineBar');
   if (timelineBar) {
-    timelineBar.addEventListener('click', (e) => {
-      const rect = timelineBar.getBoundingClientRect();
-      const pct = (e.clientX - rect.left) / rect.width;
-      seekPercentage(pct);
+    bindInteractiveSlider(timelineBar, {
+      getValue: () => {
+        const dur = state.duration || (state.currentTrack ? state.currentTrack.duration : 0);
+        return dur > 0 ? (state.currentTime || 0) / dur : 0;
+      },
+      onInput: (pct) => {
+        setTimelineDragging(true);
+        previewTimelinePercentage(pct);
+      },
+      onCommit: (pct) => {
+        setTimelineDragging(false);
+        seekPercentage(pct);
+      }
     });
   }
 
+  const volumeSlider = ui.el('player.volumeSlider');
   if (volumeSlider) {
-    volumeSlider.addEventListener('click', (e) => {
-      const rect = volumeSlider.getBoundingClientRect();
-      const pct = (e.clientX - rect.left) / rect.width;
-      setVolume(pct);
+    bindInteractiveSlider(volumeSlider, {
+      edgeSnap: 0.02,
+      enableWheel: true,
+      wheelContainer: volumeSlider.closest('.volume-container') || volumeSlider,
+      getValue: () => (state.isMuted ? 0 : state.volume),
+      onInput: (pct) => setVolume(pct, { commitRemote: false }),
+      onCommit: (pct) => setVolume(pct, { commitRemote: true }),
+      onStep: (pct) => setVolume(pct, { commitRemote: true })
     });
   }
 
-  if (btnVolumeIcon) {
-    btnVolumeIcon.addEventListener('click', toggleMute);
-  }
+  ui.on('player.likeBtn', 'click', () => {
+    if (!state.currentTrack) return;
+    toggleLikeAction(state.currentTrack.id);
+  });
 
-  // Лайк / Дизлайк в плеере со сквозной синхронизацией
-  const btnLike = document.getElementById('btnPlayerLike');
-  const btnDislike = document.getElementById('btnPlayerDislike');
+  ui.on('player.dislikeBtn', 'click', async () => {
+    if (!state.currentTrack) return;
+    await toggleDislikeAction(state.currentTrack.id);
+    nextTrack();
+  });
 
-  if (btnLike) {
-    btnLike.addEventListener('click', () => {
-      if (!state.currentTrack) return;
-      toggleLikeAction(state.currentTrack.id);
-    });
-  }
+  ui.on('player.replaceBtn', 'click', () => {
+    if (!state.currentTrack) {
+      showToast('Сначала включите трек для замены', 'alert');
+      return;
+    }
+    openTrackVersionModal(state.currentTrack);
+  });
 
-  if (btnDislike) {
-    btnDislike.addEventListener('click', async () => {
-      if (!state.currentTrack) return;
-      await toggleDislikeAction(state.currentTrack.id);
-      nextTrack();
-    });
-  }
+  ui.on('tracksView.playAllBtn', 'click', () => {
+    if (state.tracks && state.tracks.length > 0) {
+      playTrack(state.tracks[0], state.tracks, false);
+    }
+  });
 
-  const btnReplace = document.getElementById('btnPlayerReplace');
-  if (btnReplace) {
-    btnReplace.addEventListener('click', () => {
-      if (!state.currentTrack) {
-        showToast('Сначала включите трек для замены', 'alert');
-        return;
-      }
-      openTrackVersionModal(state.currentTrack);
-    });
-  }
+  ui.on('tracksView.shuffleAllBtn', 'click', () => {
+    const mood = getCurrentLibraryMood();
+    playShuffleTracks(mood && mood !== 'all' ? mood : null);
+  });
 
-  // Кнопки управления шапки коллекции треков
-  const btnPlayAll = document.getElementById('btnPlayAllTracks');
-  const btnShuffleAll = document.getElementById('btnShuffleAllTracks');
+  ui.on('mainView.playAllBtn', 'click', () => {
+    const tracks = getMainMoodTracks();
+    if (tracks && tracks.length > 0) {
+      playTrack(tracks[0], tracks, false);
+    }
+  });
 
-  if (btnPlayAll) {
-    btnPlayAll.addEventListener('click', () => {
-      if (state.tracks && state.tracks.length > 0) {
-        playTrack(state.tracks[0], state.tracks, false);
-      }
-    });
-  }
-
-  if (btnShuffleAll) {
-    btnShuffleAll.addEventListener('click', () => {
-      const mood = getCurrentLibraryMood();
-      playShuffleTracks(mood && mood !== 'all' ? mood : null);
-    });
-  }
-
-  // Кнопки управления шапки подборки треков на Главной
-  const btnPlayAllMain = document.getElementById('btnPlayAllMainTracks');
-  const btnShuffleMain = document.getElementById('btnShuffleMainTracks');
-
-  if (btnPlayAllMain) {
-    btnPlayAllMain.addEventListener('click', () => {
-      const tracks = getMainMoodTracks();
-      if (tracks && tracks.length > 0) {
-        playTrack(tracks[0], tracks, false);
-      }
-    });
-  }
-
-  if (btnShuffleMain) {
-    btnShuffleMain.addEventListener('click', () => {
-      const mood = getCurrentMainMood();
-      playShuffleTracks(mood !== 'default' && mood !== 'all' ? mood : null);
-    });
-  }
+  ui.on('mainView.shuffleBtn', 'click', () => {
+    const mood = getCurrentMainMood();
+    playShuffleTracks(mood !== 'default' && mood !== 'all' ? mood : null);
+  });
 }
 
 export function updatePlayerReactionsUI(track) {
@@ -143,10 +117,7 @@ export function updatePlayerReactionsUI(track) {
 }
 
 export function setupUserPill() {
-  const pill = document.getElementById('userBadge');
-  if (!pill) return;
-
-  pill.addEventListener('click', async () => {
+  ui.on('header.userBadge', 'click', async () => {
     if (state.isAuthenticated && state.currentUser) {
       const ok = await showConfirm({
         title: 'Выход из аккаунта',
@@ -171,13 +142,8 @@ export function setupUserPill() {
 }
 
 export function updateUserInfoUI(user) {
-  const nameEl = document.getElementById('userName');
-  const avatarEl = document.getElementById('userAvatar');
-
-  if (nameEl) {
-    nameEl.textContent = user ? user.username : 'Войти';
-  }
-  if (avatarEl && user) {
-    avatarEl.textContent = user.username.charAt(0).toUpperCase();
+  ui.setText('header.userName', user ? user.username : 'Войти');
+  if (user && user.username) {
+    ui.setText('header.userAvatar', user.username.charAt(0).toUpperCase());
   }
 }

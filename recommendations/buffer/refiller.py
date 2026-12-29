@@ -140,13 +140,27 @@ class BufferRefiller:
 
         def _worker():
             try:
+                from core.quality import LOSSLESS_FORMATS
+                from database.db import SessionLocal
+                from database.models import Track
+
+                should_force = False
+                with SessionLocal() as check_db:
+                    existing = check_db.query(Track).filter(Track.id == track_id).first()
+                    if existing:
+                        fmt = (existing.audio_format or "").lower()
+                        if fmt in LOSSLESS_FORMATS:
+                            safe_print(f"[DiscoveryBuffer] [❤️ Upgrade] Трек #{track_id} уже в lossless ({fmt.upper()}), апгрейд не требуется.")
+                            return
+                        should_force = (existing.bitrate or 0) < 320
+
                 safe_print(f"[DiscoveryBuffer] [❤️ Upgrade] Запуск поиска HQ/Lossless версии для: {artist} - {title}")
                 success = _run_coro_sync(
                     plugin_manager.request_track_import(
                         artist=artist,
                         title=title,
                         destination=destination,
-                        force_replace=True
+                        force_replace=should_force,
                     )
                 )
                 if success:

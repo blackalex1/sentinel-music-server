@@ -37,7 +37,9 @@ def measure_track_loudness(
         "ffmpeg",
         "-nostats",
         "-i", file_path,
-        "-filter_complex", "ebur128=peak=true",
+        "-map", "0:a:0",
+        "-vn", "-sn", "-dn",
+        "-af", "ebur128=peak=true",
         "-f", "null",
         "-"
     ]
@@ -62,13 +64,20 @@ def measure_track_loudness(
                 pass
             return None
 
+        if isinstance(proc.returncode, int) and proc.returncode != 0:
+            return None
+
         if "Summary:" not in stderr_text and "Integrated loudness:" not in stderr_text:
             return None
 
-        # Парсим сводку в конце вывода
-        i_match = re.search(r"Integrated loudness:\s+I:\s+([-\d.]+)\s+LUFS", stderr_text)
-        tp_match = re.search(r"True peak:\s+Peak:\s+([-\d.]+)\s+dBFS", stderr_text)
-        lra_match = re.search(r"Loudness range:\s+LRA:\s+([-\d.]+)\s+LU", stderr_text)
+        # Парсим сводку строго в конце вывода после последнего "Summary:" (если он присутствует)
+        summary_idx = stderr_text.rfind("Summary:")
+        parse_target = stderr_text[summary_idx:] if summary_idx != -1 else stderr_text
+
+        num_pat = r"([+-]?\d+(?:\.\d+)?)"
+        i_match = re.search(rf"Integrated loudness:\s+I:\s+{num_pat}\s+LUFS", parse_target)
+        tp_match = re.search(rf"True peak:\s+Peak:\s+{num_pat}\s+dBFS", parse_target)
+        lra_match = re.search(rf"Loudness range:\s+LRA:\s+{num_pat}\s+LU", parse_target)
 
         if not i_match:
             return None
@@ -76,22 +85,31 @@ def measure_track_loudness(
         import math
         try:
             raw_lufs = float(i_match.group(1))
-            loudness_lufs = raw_lufs if math.isfinite(raw_lufs) else -14.0
         except Exception:
-            loudness_lufs = -14.0
-        loudness_lufs = max(-70.0, min(0.0, loudness_lufs))
+            return None
+        if not math.isfinite(raw_lufs):
+            return None
+        loudness_lufs = max(-70.0, min(0.0, raw_lufs))
 
-        try:
-            raw_peak = float(tp_match.group(1)) if tp_match else -1.0
-            peak_db = raw_peak if math.isfinite(raw_peak) else -1.0
-        except Exception:
-            peak_db = -1.0
-        peak_db = max(-70.0, min(0.0, peak_db))
+        if tp_match:
+            try:
+                raw_peak = float(tp_match.group(1))
+                if not math.isfinite(raw_peak):
+                    raw_peak = -1.0
+            except Exception:
+                raw_peak = -1.0
+        else:
+            raw_peak = -1.0
+        # Разрешаем положительные inter-sample True Peak пики до +12.0 dBFS для срабатывания защиты от клиппинга
+        peak_db = max(-70.0, min(12.0, raw_peak))
 
-        try:
-            raw_lra = float(lra_match.group(1)) if lra_match else 0.0
-            lra = raw_lra if math.isfinite(raw_lra) else 0.0
-        except Exception:
+        if lra_match:
+            try:
+                raw_lra = float(lra_match.group(1))
+                lra = raw_lra if math.isfinite(raw_lra) else 0.0
+            except Exception:
+                lra = 0.0
+        else:
             lra = 0.0
         lra = max(0.0, min(50.0, lra))
 

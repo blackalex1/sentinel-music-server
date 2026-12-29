@@ -1,0 +1,161 @@
+<div class="login-bg-glow"></div>
+
+<div class="login-card">
+  <div class="login-brand">
+    <div class="logo-wrapper">
+      <img src="img/logo.svg?v=2.2.0" alt="Sentinel Music Logo" class="brand-logo">
+    </div>
+    <h1 class="brand-title">Sentinel Music</h1>
+    <p class="brand-subtitle" id="authSubtitle" data-ui="login.brandSubtitle" data-ui-kind="text">Персональная фонотека и векторный Поток</p>
+  </div>
+
+  <div class="auth-tabs" id="authTabs" data-ui="login.tabs" data-ui-kind="container">
+    <button type="button" class="auth-tab active" data-mode="login" id="tabLogin" data-ui="login.tabLogin" data-ui-kind="action" data-ui-variant="tab">Логин и пароль</button>
+    <button type="button" class="auth-tab" data-mode="token" id="tabToken" data-ui="login.tabToken" data-ui-kind="action" data-ui-variant="tab">По ключу / QR</button>
+    <button type="button" class="auth-tab" data-mode="register" id="tabRegister" data-ui="login.tabRegister" data-ui-kind="action" data-ui-variant="tab" style="display: none;">Регистрация</button>
+  </div>
+
+  <div class="login-info" id="loginInfo" data-ui="login.infoBanner" data-ui-kind="container" style="display: none;">
+    <svg class="svg-icon" viewBox="0 0 24 24" style="flex-shrink:0; width:18px; height:18px;">
+      <circle cx="12" cy="12" r="10"></circle>
+      <line x1="12" y1="16" x2="12" y2="12"></line>
+      <line x1="12" y1="8" x2="12.01" y2="8"></line>
+    </svg>
+    <span id="infoText" data-ui="login.infoText" data-ui-kind="text">Первый запуск: зарегистрируйте учетную запись администратора.</span>
+  </div>
+
+  <div class="login-error" id="loginError" data-ui="login.errorBanner" data-ui-kind="container" style="display: none;">
+    <svg class="svg-icon" viewBox="0 0 24 24" style="flex-shrink:0; width:18px; height:18px;">
+      <circle cx="12" cy="12" r="10"></circle>
+      <line x1="12" y1="8" x2="12" y2="12"></line>
+      <line x1="12" y1="16" x2="12.01" y2="16"></line>
+    </svg>
+    <span id="errorText" data-ui="login.errorText" data-ui-kind="text"></span>
+  </div>
+
+  <form id="loginForm" data-ui="login.form" data-ui-kind="form" autocomplete="on">
+    <div class="form-group" id="usernameGroup" data-ui="login.usernameGroup" data-ui-kind="container">
+      <label class="form-label" for="usernameInput">Имя пользователя</label>
+      <div class="input-wrapper">
+        <svg class="svg-icon input-icon" viewBox="0 0 24 24">
+          <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+          <circle cx="12" cy="7" r="4"></circle>
+        </svg>
+        <input
+          type="text"
+          id="usernameInput"
+          data-ui="login.usernameInput"
+          data-ui-kind="field"
+          data-ui-control="text"
+          class="form-input"
+          placeholder="Введите ваш логин"
+          autocomplete="username"
+          required
+          autofocus
+        >
+      </div>
+    </div>
+
+    <div class="form-group" id="passwordGroup" data-ui="login.passwordGroup" data-ui-kind="container">
+      <label class="form-label" for="passwordInput">Пароль</label>
+      <div class="input-wrapper">
+        <svg class="svg-icon input-icon" viewBox="0 0 24 24">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+        </svg>
+        <input
+          type="password"
+          id="passwordInput"
+          data-ui="login.passwordInput"
+          data-ui-kind="field"
+          data-ui-control="password"
+          class="form-input"
+          placeholder="Введите пароль"
+          autocomplete="current-password"
+          required
+        >
+        <button type="button" class="toggle-password-btn" id="togglePasswordBtn" data-ui="login.togglePasswordBtn" data-ui-kind="action" data-ui-variant="icon" title="Показать/скрыть пароль">
+          <svg class="svg-icon" id="eyeIcon" data-ui="login.eyeIcon" data-ui-kind="container" viewBox="0 0 24 24">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="form-group" id="tokenGroup" data-ui="login.tokenGroup" data-ui-kind="container" style="display: none;">
+      <label class="form-label" for="tokenInput">Ключ доступа или JSON сопряжения</label>
+      <div class="input-wrapper">
+        <svg class="svg-icon input-icon" viewBox="0 0 24 24">
+          <path d="M21 2l-2 2m-1.5 1.5L16 7l-1.5-1.5M19 5l-2.5 2.5M10.5 10.5a5 5 0 1 1-7.07 7.07 5 5 0 0 1 7.07-7.07zm0 0L19 2"></path>
+        </svg>
+        <input
+          type="text"
+          id="tokenInput"
+          data-ui="login.tokenInput"
+          data-ui-kind="field"
+          data-ui-control="text"
+          class="form-input"
+          style="font-family: monospace; font-size: 0.82rem;"
+          placeholder='Вставьте токен или {"url":..., "token":...}'
+          autocomplete="off"
+        >
+      </div>
+      <div style="font-size: 0.76rem; color: var(--text-dim); margin-top: 6px; line-height: 1.4;">
+        Вставьте строку из QR-кода браузера. Адрес сервера и профиль настроятся автоматически.
+      </div>
+    </div>
+
+    <div class="form-group" id="confirmPasswordGroup" data-ui="login.confirmPasswordGroup" data-ui-kind="container" style="display: none;">
+      <label class="form-label" for="confirmPasswordInput">Подтверждение пароля</label>
+      <div class="input-wrapper">
+        <svg class="svg-icon input-icon" viewBox="0 0 24 24">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+        </svg>
+        <input
+          type="password"
+          id="confirmPasswordInput"
+          data-ui="login.confirmPasswordInput"
+          data-ui-kind="field"
+          data-ui-control="password"
+          class="form-input"
+          placeholder="Повторите пароль"
+          autocomplete="new-password"
+        >
+      </div>
+    </div>
+
+    <button type="submit" class="btn-submit" id="submitBtn" data-ui="login.submitBtn" data-ui-kind="action" data-ui-variant="primary" data-ui-size="block">
+      <span id="submitBtnText" data-ui="login.submitBtnText" data-ui-kind="text">Войти в систему</span>
+    </button>
+  </form>
+
+  <div class="login-server-host" id="loginServerHostSection" data-ui="login.serverSection" data-ui-kind="container">
+    <button type="button" class="btn-toggle-server" id="toggleServerBtn" data-ui="login.toggleServerBtn" data-ui-kind="action" data-ui-variant="secondary" data-ui-size="sm" title="Настроить адрес подключения к серверу">
+      <svg class="svg-icon" viewBox="0 0 24 24" style="width: 14px; height: 14px; flex-shrink:0;">
+        <circle cx="12" cy="12" r="3"></circle>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+      </svg>
+      <span id="currentServerLabel" data-ui="login.currentServerLabel" data-ui-kind="text">Сервер: http://localhost:8000</span>
+    </button>
+
+    <div class="server-host-form" id="serverHostForm" data-ui="login.serverHostForm" data-ui-kind="container" style="display: none;">
+      <input type="text" id="serverHostInput" data-ui="login.serverHostInput" data-ui-kind="field" data-ui-control="url" class="form-input form-input-sm" placeholder="http://192.168.1.X:8000">
+      <button type="button" class="btn-save-host" id="btnSaveHost" data-ui="login.saveHostBtn" data-ui-kind="action" data-ui-variant="primary" data-ui-size="sm">ОК</button>
+    </div>
+  </div>
+
+  <div class="login-theme-strip" id="loginThemeStrip" data-ui="login.themeStrip" data-ui-kind="list" role="group" aria-label="Выбор темы оформления"></div>
+
+  <template data-ui="login.themeChipTemplate" data-ui-kind="template">
+    <button type="button" class="login-theme-chip" data-action="select-theme">
+      <span class="login-theme-dot" data-slot="dot"></span>
+      <span data-slot="name"></span>
+    </button>
+  </template>
+
+  <div class="login-footer">
+    Sentinel Music Ecosystem &bull; Self-Hosted Stream Platform
+  </div>
+</div>

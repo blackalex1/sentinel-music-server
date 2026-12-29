@@ -109,6 +109,53 @@ def _probe_audio_file(file_path: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+_IGNORED_RELEASE_FOLDERS = {
+    "music", "non-flac", "shared", "shared2", "saved_discoveries", "discovery_buffer", "downloads",
+}
+
+
+def _is_placeholder_artist(val: Optional[str]) -> bool:
+    s = (val or "").strip()
+    return not s or s.lower() == "unknown artist" or s.isdigit()
+
+
+def _is_placeholder_title(val: Optional[str]) -> bool:
+    s = (val or "").strip()
+    return not s or s.lower() in ("unknown title", "cover")
+
+
+def _strip_track_prefix(name: str) -> str:
+    """Убирает ведущий номер трека / BPM / Camelot-ключ вида '01. ', '06 - ', '124 - 8A - '."""
+    cleaned = re.sub(r"^\d{1,3}(?:\.\s+|\s+-\s+)", "", (name or "").strip()).strip()
+    cleaned = re.sub(r"^\d{1,2}[AB]\s+-\s+", "", cleaned, flags=re.IGNORECASE).strip()
+    return cleaned or (name or "").strip()
+
+
+def _extract_release_folder_hints(file_path: str) -> tuple[Optional[str], Optional[str], Optional[int]]:
+    """Извлекает исполнителя, альбом и год из структурированного имени каталога релиза."""
+    parent_name = os.path.basename(os.path.dirname(file_path)).strip()
+    if not parent_name or parent_name.lower() in _IGNORED_RELEASE_FOLDERS:
+        return None, None, None
+
+    # Шаблон вида "[2021] Оттепель (MiyaGi & Andy Panda feat. TumaniYO)"
+    m_tagged = re.match(r"^\[(\d{4})\]\s+(.+?)\s+\(([^()]+)\)\s*$", parent_name)
+    if m_tagged:
+        artist_hint = m_tagged.group(3).strip()
+        if artist_hint and not _is_placeholder_artist(artist_hint):
+            return artist_hint, m_tagged.group(2).strip(), int(m_tagged.group(1))
+
+    # Шаблон вида "Любэ - Полустаночки  2000(2014,LP)"
+    m_split = re.match(r"^(?:\[(\d{4})\]\s*)?(.+?)\s+-\s+(.+)$", parent_name)
+    if m_split:
+        year_hint = int(m_split.group(1)) if m_split.group(1) else None
+        left = m_split.group(2).strip()
+        right = m_split.group(3).strip()
+        if left and not re.fullmatch(r"\d{1,4}", left) and not _is_placeholder_artist(left):
+            return left, right or None, year_hint
+
+    return None, None, None
+
+
 def extract_metadata(file_path: str) -> Optional[dict]:
     """
     Универсально извлекает длительность, битрейт, реальный формат кодека и теги
@@ -147,24 +194,52 @@ def extract_metadata(file_path: str) -> Optional[dict]:
                 if v is not None:
                     tags[str(k).strip().lower()] = v
 
-    filename_base = os.path.splitext(os.path.basename(file_path))[0]
-    fallback_title = filename_base
-    fallback_artist = "Unknown Artist"
-    if " - " in filename_base:
-        parts = filename_base.split(" - ", 1)
-        fallback_artist = parts[0].strip() or fallback_artist
-        fallback_title = parts[1].strip() or fallback_title
-
-    title = tags.get("title") or tags.get("tit2") or fallback_title
-    artist = (
+    raw_tag_title = sanitize_str(tags.get("title") or tags.get("tit2"))
+    raw_tag_artist = sanitize_str(
         tags.get("artist")
         or tags.get("tpe1")
         or tags.get("album_artist")
         or tags.get("albumartist")
-        or fallback_artist
     )
-    album = tags.get("album") or tags.get("talb")
+    if _is_placeholder_artist(raw_tag_artist):
+        raw_tag_artist = None
+
+    filename_base = os.path.splitext(os.path.basename(file_path))[0]
+    cleaned_name = _strip_track_prefix(filename_base)
+    parsed_artist = None
+    parsed_title = cleaned_name or filename_base
+    if " - " in cleaned_name:
+        cand_artist, cand_title = cleaned_name.split(" - ", 1)
+        if not _is_placeholder_artist(cand_artist) and cand_title.strip():
+            parsed_artist = cand_artist.strip()
+            parsed_title = cand_title.strip()
+
+    title = raw_tag_title
+    if _is_placeholder_title(title):
+        title = parsed_title
+
+    artist = raw_tag_artist
+    if not artist and raw_tag_title and " - " in _strip_track_prefix(raw_tag_title):
+        cand_artist, cand_title = _strip_track_prefix(raw_tag_title).split(" - ", 1)
+        if not _is_placeholder_artist(cand_artist) and cand_title.strip():
+            artist = cand_artist.strip()
+            title = cand_title.strip()
+
+    if not artist:
+        artist = parsed_artist
+
+    album = sanitize_str(tags.get("album") or tags.get("talb"))
     year = _parse_year(tags.get("date") or tags.get("year") or tags.get("tdrc") or tags.get("tyer"))
+
+    if not artist:
+        folder_artist, folder_album, folder_year = _extract_release_folder_hints(file_path)
+        if folder_artist:
+            artist = folder_artist
+            if not album and folder_album:
+                album = folder_album
+            if not year and folder_year:
+                year = folder_year
+
     audio_format = _resolve_audio_format(audio_stream.get("codec_name") or "", file_path)
 
     # Проверка наличия уже сохраненного .lrc файла рядом с музыкой
@@ -191,25 +266,42 @@ def extract_metadata(file_path: str) -> Optional[dict]:
     }
 
 
-def _apply_repaired_metadata(track: Track, meta: dict) -> None:
-    """Обновляет технические параметры и недостающие теги у уже проиндексированного трека."""
-    track.duration = meta["duration"]
-    if meta.get("bitrate"):
+def _apply_repaired_metadata(track: Track, meta: dict) -> bool:
+    """Обновляет технические параметры и проблемные метаданные у уже проиндексированного трека."""
+    changed = False
+    if track.duration is None or track.duration <= 0:
+        track.duration = meta["duration"]
+        changed = True
+    if meta.get("bitrate") and not track.bitrate:
         track.bitrate = meta["bitrate"]
-    if meta.get("audio_format"):
+        changed = True
+    if meta.get("audio_format") and track.audio_format != meta["audio_format"]:
         track.audio_format = meta["audio_format"]
-    if meta.get("file_size"):
+        changed = True
+    if meta.get("file_size") and track.file_size != meta["file_size"]:
         track.file_size = meta["file_size"]
-    if (not track.artist or track.artist == "Unknown Artist") and meta.get("artist") and meta["artist"] != "Unknown Artist":
+        changed = True
+
+    was_broken_artist = _is_placeholder_artist(track.artist)
+    if was_broken_artist and not _is_placeholder_artist(meta.get("artist")):
         track.artist = meta["artist"]
-    if (not track.title or track.title == "Unknown Title") and meta.get("title"):
+        changed = True
+        if meta.get("title") and not _is_placeholder_title(meta["title"]) and track.title != meta["title"]:
+            track.title = meta["title"]
+    elif _is_placeholder_title(track.title) and meta.get("title") and track.title != meta["title"]:
         track.title = meta["title"]
+        changed = True
+
     if not track.album and meta.get("album"):
         track.album = meta["album"]
+        changed = True
     if not track.year and meta.get("year"):
         track.year = meta["year"]
+        changed = True
     if not track.lyrics_synced and meta.get("lyrics_synced"):
         track.lyrics_synced = meta["lyrics_synced"]
+        changed = True
+    return changed
 
 
 def scan_single_file(file_path: str, db: Session) -> Optional[Track]:
@@ -228,14 +320,20 @@ def scan_single_file(file_path: str, db: Session) -> Optional[Track]:
     full_path = os.path.abspath(file_path)
     existing = db.query(Track).filter(Track.file_path == full_path).first()
     if existing:
-        if existing.duration is not None and existing.duration > 0:
+        needs_repair = (
+            existing.duration is None
+            or existing.duration <= 0
+            or _is_placeholder_artist(existing.artist)
+            or _is_placeholder_title(existing.title)
+        )
+        if not needs_repair:
             return existing
         meta = extract_metadata(full_path)
         if not meta:
             return existing
-        _apply_repaired_metadata(existing, meta)
-        db.commit()
-        db.refresh(existing)
+        if _apply_repaired_metadata(existing, meta):
+            db.commit()
+            db.refresh(existing)
         return existing
 
     meta = extract_metadata(full_path)
@@ -254,18 +352,25 @@ def scan_single_file(file_path: str, db: Session) -> Optional[Track]:
         ).all()
 
         if existing_candidates:
-            def quality_score(fmt, bitrate, fsize):
-                fmt_str = (fmt or "").lower()
-                is_lossless = 2_000_000 if fmt_str in ("flac", "wav", "alac") else 0
-                return is_lossless + (bitrate or 0) * 1000 + (fsize or 0)
+            from core.quality import compute_track_quality_score
 
-            new_score = quality_score(meta.get("audio_format"), meta.get("bitrate"), meta.get("file_size"))
+            new_score = compute_track_quality_score(
+                meta.get("audio_format"),
+                meta.get("bitrate"),
+                meta.get("file_size"),
+                meta.get("duration"),
+            )
             is_new_buffer = _has_dir_segment(full_path, "discovery_buffer") or _has_dir_segment(full_path, "saved_discoveries")
 
             # 1. Проверяем кандидатов: если существующий трек в Saved_Discoveries или discovery_buffer —
             # обновляем его при лучшем качестве нового файла или замене на библиотечный
             for cand in existing_candidates:
-                cand_score = quality_score(cand.audio_format, cand.bitrate, cand.file_size)
+                cand_score = compute_track_quality_score(
+                    cand.audio_format,
+                    cand.bitrate,
+                    cand.file_size,
+                    cand.duration,
+                )
                 is_cand_saved = _has_dir_segment(cand.file_path, "saved_discoveries")
                 is_cand_buffer = _has_dir_segment(cand.file_path, "discovery_buffer") or cand.is_discovery
 
@@ -357,10 +462,14 @@ def scan_directory(music_dir: str, db: Session, batch_size: int = 50) -> int:
     if not os.path.exists(music_dir):
         return 0
 
-    # Пропускаем только уже корректно проиндексированные треки; записи с duration <= 0 пересканируются автоматически
-    all_rows = db.query(Track.file_path, Track.duration).all()
-    existing_paths = {p for p, dur in all_rows if dur is not None and dur > 0}
-    broken_paths = {p for p, dur in all_rows if dur is None or dur <= 0}
+    # Пропускаем уже здоровые треки; записи с duration <= 0 или заглушечными artist/title пересканируются автоматически
+    all_rows = db.query(Track.file_path, Track.duration, Track.artist, Track.title).all()
+    existing_all_paths = {p for p, _, _, _ in all_rows}
+    existing_paths = {
+        p
+        for p, dur, art, tit in all_rows
+        if dur is not None and dur > 0 and not _is_placeholder_artist(art) and not _is_placeholder_title(tit)
+    }
 
     for root, _, files in os.walk(music_dir):
         for f in files:
@@ -373,8 +482,9 @@ def scan_directory(music_dir: str, db: Session, batch_size: int = 50) -> int:
                     track = scan_single_file(full_path, db)
                     if track and track.duration is not None and track.duration > 0:
                         existing_paths.add(full_path)
-                        if full_path not in broken_paths:
+                        if full_path not in existing_all_paths:
                             added_count += 1
+                            existing_all_paths.add(full_path)
                             if added_count % batch_size == 0:
                                 print(f"[Scanner] Проиндексировано: {added_count} треков...", flush=True)
                 except Exception as e:
@@ -440,5 +550,30 @@ def cleanup_missing_tracks(music_dir: Optional[str] = None, db: Session = None) 
         for t in missing_tracks:
             db.delete(t)
         db.commit()
+
+        import glob
+        from core.config import get_data_dir
+        cache_dir = os.path.join(get_data_dir(), "covers_cache")
+        for tid in missing_ids:
+            try:
+                from plugin_system.manager import plugin_manager
+                plugin_manager.clear_cover_cache(tid)
+            except Exception:
+                pass
+            try:
+                for ext in (".jpg", ".jpeg", ".png", ".webp", ".none"):
+                    c_path = os.path.join(cache_dir, f"{tid}{ext}")
+                    if os.path.exists(c_path):
+                        os.remove(c_path)
+                for thumb in glob.glob(os.path.join(cache_dir, f"{tid}_thumb_*")):
+                    os.remove(thumb)
+            except Exception:
+                pass
+
+        try:
+            from recommendations.embeddings import invalidate_centroid_cache
+            invalidate_centroid_cache()
+        except Exception:
+            pass
 
     return len(missing_ids)

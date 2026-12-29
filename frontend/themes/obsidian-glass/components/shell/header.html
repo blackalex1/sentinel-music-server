@@ -1,0 +1,16 @@
+<header class="top-header" data-tauri-drag-region data-ui="header.root" data-ui-kind="container">
+  <div class="search-container">
+    <span class="search-icon"><span data-icon="search" data-icon-size="17"></span></span>
+    <input type="text" id="searchInput" data-ui="header.searchInput" data-ui-kind="field" data-ui-control="search" class="search-input" placeholder="Трек, артист, альбом или слова из песни...">
+    <button id="searchClear" data-ui="header.searchClear" data-ui-kind="action" data-ui-variant="icon" data-ui-size="sm" class="search-clear" style="display: none;" title="Очистить поиск">
+      <span data-icon="close" data-icon-size="15"></span>
+    </button>
+  </div>
+
+  <div class="header-actions">
+    <div class="user-badge" id="userBadge" data-ui="header.userBadge" data-ui-kind="action" title="Профиль пользователя">
+      <div class="user-avatar" id="userAvatar" data-ui="header.userAvatar" data-ui-kind="text">S</div>
+      <span id="userName" data-ui="header.userName" data-ui-kind="text">Войти</span>
+    </div>
+  </div>
+</header>

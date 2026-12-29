@@ -1,0 +1,92 @@
+<footer class="bottom-player-bar" data-ui="player.bar" data-ui-kind="container">
+  <div class="player-left">
+    <img id="playerTrackCover" data-ui="player.trackCover" data-ui-kind="media" class="player-cover" src="" alt="" style="display: none; cursor: pointer;" title="Развернуть полноэкранный плеер" />
+    <div class="player-track-info">
+      <div id="playerTrackTitle" data-ui="player.trackTitle" data-ui-kind="text" class="player-title">Трек не выбран</div>
+      <div id="playerTrackArtist" data-ui="player.trackArtist" data-ui-kind="text" class="player-artist">Sentinel Music</div>
+      <div id="playerDevicePill" data-ui="player.devicePill" data-ui-kind="action" class="player-device-pill" style="display: none;" title="Нажмите, чтобы изменить устройство">
+        <span data-icon="cast" data-icon-size="12"></span> <span id="playerDevicePillName" data-ui="player.devicePillName" data-ui-kind="text">Колонка</span>
+      </div>
+    </div>
+    <div class="player-reactions">
+      <button id="btnPlayerLike" data-ui="player.likeBtn" data-ui-kind="action" data-ui-variant="icon" class="btn-like" title="Нравится">
+        <span data-icon="heart" data-icon-size="18"></span>
+      </button>
+      <button id="btnPlayerDislike" data-ui="player.dislikeBtn" data-ui-kind="action" data-ui-variant="icon" class="btn-dislike" title="Не нравится (пропустить)">
+        <span data-icon="thumbsDown" data-icon-size="18"></span>
+      </button>
+      <button id="btnPlayerReplace" data-ui="player.replaceBtn" data-ui-kind="action" data-ui-variant="icon" class="btn-replace" title="Заменить трек (Не та версия / найти альтернативу)">
+        <span data-icon="refresh" data-icon-size="16"></span>
+      </button>
+    </div>
+  </div>
+
+  <div class="player-center">
+    <div class="player-controls">
+      <button id="btnShuffle" data-ui="player.shuffleBtn" data-ui-kind="action" data-ui-variant="player" class="ctrl-btn-secondary" title="Перемешать (S)">
+        <span data-icon="shuffle" data-icon-size="17"></span>
+      </button>
+      <button id="ctrlPrevBtn" data-ui="player.prevBtn" data-ui-kind="action" data-ui-variant="player" class="ctrl-btn-secondary" title="Предыдущий (Shift+←)">
+        <span data-icon="skipBack" data-icon-size="18"></span>
+      </button>
+      <button id="ctrlPlayBtn" data-ui="player.playBtn" data-ui-kind="action" data-ui-variant="player" class="ctrl-btn-play" title="Воспроизведение (Пробел)">
+        <span data-icon="play" data-icon-size="18"></span>
+      </button>
+      <button id="ctrlNextBtn" data-ui="player.nextBtn" data-ui-kind="action" data-ui-variant="player" class="ctrl-btn-secondary" title="Следующий (Shift+→)">
+        <span data-icon="skipForward" data-icon-size="18"></span>
+      </button>
+      <button id="btnRepeat" data-ui="player.repeatBtn" data-ui-kind="action" data-ui-variant="player" class="ctrl-btn-secondary" title="Повтор (R)">
+        <span data-icon="repeat" data-icon-size="17"></span>
+      </button>
+    </div>
+
+    <div class="timeline-container">
+      <span id="timeCurrent" data-ui="player.timeCurrent" data-ui-kind="text" class="time-label">0:00</span>
+      <div class="timeline-bar" id="timelineBar" data-ui="player.timelineBar" data-ui-kind="progress">
+        <div class="timeline-fill" id="timelineFill" data-ui="player.timelineFill" data-ui-kind="progress">
+          <div class="timeline-thumb"></div>
+        </div>
+      </div>
+      <span id="timeTotal" data-ui="player.timeTotal" data-ui-kind="text" class="time-label">0:00</span>
+    </div>
+  </div>
+
+  <div class="player-right">
+    <button id="btnPlayerConnect" data-ui="player.connectBtn" data-ui-kind="action" data-ui-variant="icon" class="btn-feature" title="Устройства Sentinel Connect (D)">
+      <span data-icon="cast" data-icon-size="18"></span>
+    </button>
+    <button id="btnPlayerEqualizer" data-ui="player.equalizerBtn" data-ui-kind="action" data-ui-variant="icon" class="btn-feature" title="Настройки звука и эквалайзер (E)">
+      <span data-icon="equalizer" data-icon-size="18"></span>
+    </button>
+    <button id="btnPlayerLyrics" data-ui="player.lyricsBtn" data-ui-kind="action" data-ui-variant="icon" class="btn-feature" title="Текст песни (L)">
+      <span data-icon="fileText" data-icon-size="18"></span>
+    </button>
+    <button id="btnPlayerQueue" data-ui="player.queueBtn" data-ui-kind="action" data-ui-variant="icon" class="btn-feature" title="Очередь воспроизведения (Q)">
+      <span data-icon="queue" data-icon-size="18"></span>
+    </button>
+    <div class="volume-container">
+      <button id="btnVolumeIcon" data-ui="player.volumeBtn" data-ui-kind="action" data-ui-variant="icon" class="btn-feature" title="Звук (M)">
+        <span data-icon="volume" data-icon-size="18"></span>
+      </button>
+      <div
+        class="volume-slider"
+        id="volumeSlider"
+        data-ui="player.volumeSlider"
+        data-ui-kind="progress"
+        role="slider"
+        tabindex="0"
+        aria-label="Громкость"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow="80"
+        aria-valuetext="80%"
+        data-volume-pct="80%"
+      >
+        <div class="volume-fill" id="volumeFill" data-ui="player.volumeFill" data-ui-kind="progress">
+          <div class="volume-thumb"></div>
+        </div>
+      </div>
+      <span class="volume-percent" id="volumePercentLabel" aria-hidden="true">80%</span>
+    </div>
+  </div>
+</footer>

@@ -1,0 +1,193 @@
+/* Sentinel Design System — Multi-Theme Tokens (Default: Obsidian Glass) */
+:root,
+:root[data-theme="obsidian-glass"] {
+  color-scheme: dark;
+
+  /* Основная палитра Obsidian Glass */
+  --bg-main: #0c0d11;
+  --bg-sidebar: rgba(13, 14, 19, 0.78);
+  --bg-topbar: rgba(16, 17, 23, 0.72);
+  --bg-card: rgba(21, 22, 28, 0.64);
+  --bg-card-solid: #15161c;
+  --bg-card-hover: rgba(34, 36, 46, 0.74);
+  --bg-elevated: rgba(28, 30, 39, 0.88);
+  --bg-player: rgba(13, 14, 19, 0.90);
+  --bg-well: rgba(8, 9, 13, 0.68);
+  --bg-input: rgba(8, 9, 13, 0.68);
+  --bg-input-focus: rgba(8, 9, 13, 0.92);
+  --bg-glass-overlay: rgba(5, 6, 10, 0.82);
+  --bg-modal: rgba(16, 17, 23, 0.96);
+  --bg-menu: rgba(18, 19, 26, 0.97);
+  --bg-table-head: rgba(8, 9, 13, 0.78);
+  --bg-subtle: rgba(255, 255, 255, 0.04);
+  --bg-subtle-hover: rgba(255, 255, 255, 0.085);
+  --bg-active-nav: rgba(255, 255, 255, 0.09);
+
+  /* Фоновая сетка и амбиентные градиенты */
+  --grid-line: rgba(255, 255, 255, 0.028);
+  --canvas-bg-image:
+    radial-gradient(680px circle at 14% 10%, rgba(94, 106, 210, 0.16), transparent 65%),
+    radial-gradient(560px circle at 86% 20%, rgba(56, 178, 102, 0.09), transparent 60%),
+    radial-gradient(620px circle at 52% 94%, rgba(94, 106, 210, 0.10), transparent 65%),
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  --canvas-bg-size: 100% 100%, 100% 100%, 100% 100%, 24px 24px, 24px 24px;
+  --ambient-aura-top: rgba(94, 106, 210, 0.12);
+  --ambient-aura-bottom: rgba(56, 189, 248, 0.06);
+
+  /* Границы, разделители и верхний блик */
+  --border-color: rgba(255, 255, 255, 0.09);
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --border-highlight: rgba(138, 146, 230, 0.42);
+  --border-cyan: rgba(56, 189, 248, 0.36);
+  --border-emerald: rgba(56, 178, 102, 0.38);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+
+  /* Текстовая иерархия */
+  --text-primary: #ffffff;
+  --text-secondary: #cbd5e1;
+  --text-muted: #9fa3b2;
+  --text-dim: #6b7080;
+  --text-on-accent: #ffffff;
+  --title-gradient: linear-gradient(90deg, #ffffff 0%, #c7cbf7 35%, #8a92e6 70%, #38bdf8 100%);
+
+  /* Акценты Linear Indigo & Semantic */
+  --primary: #5e6ad2;
+  --primary-hover: #8a92e6;
+  --primary-active: #4c58b8;
+  --primary-glow: rgba(94, 106, 210, 0.34);
+  --primary-tint: rgba(94, 106, 210, 0.16);
+  --primary-tint-strong: rgba(94, 106, 210, 0.24);
+  --primary-gradient: linear-gradient(180deg, rgba(105, 117, 224, 0.96), rgba(84, 96, 200, 0.96));
+  --primary-gradient-hover: linear-gradient(180deg, rgba(118, 130, 235, 0.98), rgba(94, 106, 210, 0.98));
+
+  --accent-cyan: #38bdf8;
+  --accent-cyan-hover: #7dd3fc;
+  --accent-cyan-glow: rgba(56, 189, 248, 0.26);
+
+  --accent-green: #38b266;
+  --accent-green-hover: #4ade80;
+  --accent-green-glow: rgba(56, 178, 102, 0.26);
+
+  --accent-amber: #d99a2b;
+  --accent-rose: #e0453f;
+  --accent-rose-hover: #f87171;
+  --accent-rose-glow: rgba(224, 69, 63, 0.30);
+
+  /* Семантические плашки */
+  --badge-info-bg: rgba(94, 106, 210, 0.16);
+  --badge-info-text: #8a92e6;
+  --badge-info-border: rgba(138, 146, 230, 0.35);
+  --badge-cyan-bg: rgba(56, 189, 248, 0.14);
+  --badge-cyan-text: #38bdf8;
+  --badge-cyan-border: rgba(56, 189, 248, 0.35);
+  --badge-success-bg: rgba(56, 178, 102, 0.15);
+  --badge-success-text: #4ade80;
+  --badge-success-border: rgba(56, 178, 102, 0.35);
+  --badge-warning-bg: rgba(217, 154, 43, 0.15);
+  --badge-warning-text: #fbbf24;
+  --badge-warning-border: rgba(217, 154, 43, 0.38);
+  --badge-danger-bg: rgba(224, 69, 63, 0.14);
+  --badge-danger-text: #fca5a5;
+  --badge-danger-border: rgba(224, 69, 63, 0.36);
+
+  /* Аудио-акценты и Поток */
+  --accent-stream-pink: #8a92e6;
+  --accent-stream-purple: #5e6ad2;
+  --accent-stream-cyan: #38bdf8;
+  --badge-flac: #38b266;
+  --like-color: #f43f5e;
+  --orb-halo: radial-gradient(circle, rgba(94, 106, 210, 0.36) 0%, rgba(56, 189, 248, 0.18) 45%, transparent 70%);
+  --orb-core: radial-gradient(circle at 35% 32%, #38bdf8 0%, #8a92e6 38%, #5e6ad2 72%, #313982 100%);
+  --stream-title-gradient: linear-gradient(135deg, #ffffff 0%, #e8e9ef 45%, #8a92e6 78%, #38bdf8 100%);
+
+  /* Погружающие оверлеи (Караоке / Развёрнутый плеер) */
+  --bg-immersive: rgba(12, 13, 17, 0.94);
+  --bg-immersive-header: rgba(16, 17, 23, 0.56);
+  --immersive-text: #ffffff;
+  --immersive-text-secondary: #cbd5e1;
+  --immersive-text-muted: #9fa3b2;
+  --immersive-control-bg: rgba(255, 255, 255, 0.08);
+  --immersive-control-border: rgba(255, 255, 255, 0.14);
+  --immersive-line-idle: rgba(255, 255, 255, 0.38);
+  --immersive-line-passed: rgba(255, 255, 255, 0.22);
+
+  /* Шрифты и типографика */
+  --font-family: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+  --tracking-tighter: -0.03em;
+  --tracking-tight: -0.015em;
+  --tracking-normal: 0.005em;
+
+  /* Геометрия и радиусы (Obsidian Glass) */
+  --sidebar-width: 244px;
+  --topbar-height: 58px;
+  --player-height: 76px;
+  --radius-xl: 16px;
+  --radius-lg: 14px;
+  --radius-md: 10px;
+  --radius-sm: 6px;
+  --radius-xs: 4px;
+  --radius-pill: 9999px;
+  --radius-full: 9999px;
+
+  /* Glassmorphism и тени */
+  --blur-glass: blur(12px);
+  --blur-modal: blur(16px);
+  --transition-fast: 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  --transition-normal: 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+  --transition-premium: 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+  --transition-elastic: 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  --shadow-glow: 0 0 24px rgba(94, 106, 210, 0.22);
+  --shadow-cyan-glow: 0 0 22px rgba(56, 189, 248, 0.18);
+  --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.36);
+  --shadow-card-hover: 0 14px 38px rgba(0, 0, 0, 0.48);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.68);
+  --shadow-neon-green: 0 0 18px rgba(56, 178, 102, 0.24);
+  --shadow-neon-rose: 0 0 18px rgba(224, 69, 63, 0.24);
+
+  /* Векторная система иконок (SVG Icon Tokens) */
+  --icon-size-sm: 14px;
+  --icon-size-md: 18px;
+  --icon-size-lg: 24px;
+}
+
+/* Базовые правила для масштабируемых SVG-иконок */
+.svg-icon {
+  display: inline-block;
+  width: 1.15em;
+  height: 1.15em;
+  vertical-align: -0.18em;
+  stroke-width: 2;
+  stroke: currentColor;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+  transition: transform var(--transition-fast), stroke var(--transition-fast), fill var(--transition-fast);
+}
+
+.svg-icon.icon-heartFilled,
+.svg-icon.icon-liked {
+  fill: var(--like-color);
+  stroke: var(--like-color);
+}
+
+.svg-icon.icon-danger {
+  color: var(--accent-rose);
+}
+
+.svg-icon.icon-success {
+  color: var(--accent-green);
+}
+
+.svg-icon.icon-spin {
+  animation: iconSpin 0.9s linear infinite;
+}
+
+@keyframes iconSpin {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}

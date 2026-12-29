@@ -1,0 +1,55 @@
+<aside class="sidebar" data-ui="app.sidebar" data-ui-kind="container">
+  <div class="brand-logo" data-ui="app.brandLogo" data-ui-kind="container">
+    <img src="img/favicon.svg?v=2.2.0" alt="Sentinel Music" class="brand-logo-img" />
+    <div class="brand-title">Sentinel <span>Music</span></div>
+  </div>
+
+  <nav class="nav-group" data-ui="app.navGroup" data-ui-kind="container">
+    <div class="nav-section-label">Обзор</div>
+    <a class="nav-item active" data-view="main" data-ui="app.navMainBtn" data-ui-kind="action" data-ui-variant="nav" data-ui-size="md">
+      <span class="nav-icon"><span data-icon="home" data-icon-size="17"></span></span>
+      <span>Главное</span>
+    </a>
+    <a class="nav-item" id="navItemStream" data-view="stream" data-ui="app.navStreamBtn" data-ui-kind="action" data-ui-variant="nav" data-ui-size="md">
+      <span class="nav-icon"><span data-icon="stream" data-icon-size="17"></span></span>
+      <span>Поток</span>
+      <span class="nav-badge">AI</span>
+    </a>
+    <a class="nav-item" data-view="tracks" data-ui="app.navTracksBtn" data-ui-kind="action" data-ui-variant="nav" data-ui-size="md">
+      <span class="nav-icon"><span data-icon="music" data-icon-size="17"></span></span>
+      <span>Коллекция треков</span>
+    </a>
+    <a class="nav-item" data-view="playlists" data-ui="app.navPlaylistsBtn" data-ui-kind="action" data-ui-variant="nav" data-ui-size="md">
+      <span class="nav-icon"><span data-icon="folder" data-icon-size="17"></span></span>
+      <span>Плейлисты</span>
+    </a>
+    <div class="nav-section-label">Управление</div>
+    <a class="nav-item" data-view="duplicates" id="navItemDuplicates" data-ui="app.navDuplicatesBtn" data-ui-kind="action" data-ui-variant="nav" data-ui-size="md" title="Управление дубликатами треков" style="display: none;">
+      <span class="nav-icon"><span data-icon="copy" data-icon-size="17"></span></span>
+      <span>Дубликаты</span>
+      <span class="nav-badge" id="duplicatesCountBadge" data-ui="app.duplicatesCountBadge" data-ui-kind="state" style="display: none;">0</span>
+    </a>
+    <a class="nav-item" data-view="settings" id="navItemSettings" data-ui="app.navSettingsBtn" data-ui-kind="action" data-ui-variant="nav" data-ui-size="md" title="Настройки сервера и профиля">
+      <span class="nav-icon"><span data-icon="settings" data-icon-size="17"></span></span>
+      <span>Настройки</span>
+    </a>
+  </nav>
+
+  <div class="sidebar-divider"></div>
+
+  <div class="playlists-header">
+    <span>Мои плейлисты</span>
+    <button class="btn-add-playlist" id="btnAddPlaylist" data-ui="app.addPlaylistBtn" data-ui-kind="action" data-ui-variant="icon" data-ui-size="sm" title="Создать плейлист">
+      <span data-icon="plus" data-icon-size="14"></span>
+    </button>
+  </div>
+
+  <div class="sidebar-playlists-list" id="sidebarPlaylistsList" data-ui="app.sidebarPlaylistsList" data-ui-kind="list"></div>
+
+  <div class="sidebar-footer">
+    <div class="watcher-status-pill" title="Фоновое отслеживание новых FLAC/MP3 файлов">
+      <div class="status-dot" id="watcherStatusDot" data-ui="app.watcherStatusDot" data-ui-kind="state"></div>
+      <span id="watcherStatusLabel" data-ui="app.watcherStatusLabel" data-ui-kind="text">Автосканирование активно</span>
+    </div>
+  </div>
+</aside>

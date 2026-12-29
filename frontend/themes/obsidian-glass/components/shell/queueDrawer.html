@@ -1,0 +1,41 @@
+<aside class="queue-drawer" id="queueDrawer" data-ui="queue.drawer" data-ui-kind="overlay">
+  <div class="queue-header">
+    <div class="queue-title-group">
+      <span class="queue-icon"><span data-icon="queue" data-icon-size="18"></span></span>
+      <h3 class="queue-title">Очередь воспроизведения</h3>
+    </div>
+    <div class="queue-actions">
+      <button class="queue-btn-action" id="btnClearQueue" data-ui="queue.clearQueueBtn" data-ui-kind="action" data-ui-variant="secondary" data-ui-size="sm" title="Очистить список следующих треков">Очистить</button>
+      <button class="queue-btn-close" id="btnCloseQueue" data-ui="queue.closeBtn" data-ui-kind="action" data-ui-variant="icon" title="Закрыть панель очереди">
+        <span data-icon="close" data-icon-size="16"></span>
+      </button>
+    </div>
+  </div>
+
+  <div class="queue-nav-tabs">
+    <button class="queue-tab active" data-tab="queue" data-ui="queue.tabs" data-ui-kind="action" data-ui-variant="tab">Очередь (<span id="queueUpcomingCount" data-ui="queue.upcomingCount" data-ui-kind="text">0</span>)</button>
+    <button class="queue-tab" data-tab="history" data-ui="queue.tabs" data-ui-kind="action" data-ui-variant="tab">История (<span id="queueHistoryCount" data-ui="queue.historyCount" data-ui-kind="text">0</span>)</button>
+  </div>
+
+  <div class="queue-content-scroll" id="queueContentScroll" data-ui="queue.contentScroll" data-ui-kind="container">
+    <div class="queue-section" id="queueNowPlayingSection" data-ui="queue.nowPlayingSection" data-ui-kind="section">
+      <div class="queue-section-header">Сейчас играет</div>
+      <div id="queueNowPlayingCard" data-ui="queue.nowPlayingCard" data-ui-kind="container" class="queue-now-playing-card"></div>
+    </div>
+
+    <div class="queue-tab-panel" id="queueTabUpcoming" data-ui="queue.upcomingPanel" data-ui-kind="section">
+      <div class="queue-section-header">
+        <span>Далее в очереди</span>
+      </div>
+      <div class="queue-list" id="queueUpcomingList" data-ui="queue.upcomingList" data-ui-kind="list"></div>
+    </div>
+
+    <div class="queue-tab-panel" id="queueTabHistory" data-ui="queue.historyPanel" data-ui-kind="section" style="display: none;">
+      <div class="queue-section-header">
+        <span>Недавно играли</span>
+        <button class="queue-btn-subaction" id="btnClearHistory" data-ui="queue.clearHistoryBtn" data-ui-kind="action" data-ui-variant="secondary" data-ui-size="sm">Очистить историю</button>
+      </div>
+      <div class="queue-list" id="queueHistoryList" data-ui="queue.historyList" data-ui-kind="list"></div>
+    </div>
+  </div>
+</aside>

@@ -1,0 +1,143 @@
+<section id="viewStream" class="view-stream-container" data-ui="streamView.root" data-ui-kind="view" data-mood="default" style="display: none;">
+  <div class="stream-ambient-glow" aria-hidden="true">
+    <div class="aurora-blob aurora-1"></div>
+    <div class="aurora-blob aurora-2"></div>
+    <div class="aurora-blob aurora-3"></div>
+  </div>
+
+  <div class="stream-stage-content">
+    <div class="stream-header-badge" data-ui="streamView.headerBadge" data-ui-kind="container">
+      <span class="stream-badge-pulse" data-ui="streamView.badgePulse" data-ui-kind="state"></span>
+      <span class="stream-badge-text" data-ui="streamView.badgeText" data-ui-kind="text">УМНЫЙ AI ПОТОК</span>
+    </div>
+
+    <div class="stream-orb-stage" id="streamOrbStage" data-ui="streamView.orbStage" data-ui-kind="container">
+      <div class="stream-echo-ring ring-1"></div>
+      <div class="stream-echo-ring ring-2"></div>
+      <div class="stream-echo-ring ring-3"></div>
+
+      <div class="stream-orb-wrapper" id="streamOrbContainerLarge" data-ui="streamView.orbContainer" data-ui-kind="container" title="Включить / Приостановить Поток (Пробел)">
+        <div class="stream-orb-halo"></div>
+        <div class="stream-orb-core" id="streamOrbLargeCore" data-ui="streamView.orbCore" data-ui-kind="container">
+          <div class="stream-orb-specular"></div>
+        </div>
+        <button class="stream-orb-glass-btn" id="streamOrbLargeBtn" data-ui="streamView.orbBtn" data-ui-kind="action" title="Воспроизвести / Пауза">
+          <span class="stream-btn-icon" id="streamOrbLargeIcon" data-ui="streamView.orbIcon" data-ui-kind="container">
+            <span data-icon="play" data-icon-size="38"></span>
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <h1 class="stream-hero-title">
+      <span class="stream-title-gradient">Поток</span>
+    </h1>
+    <p class="stream-hero-subtitle" id="streamHeroSubtitle" data-ui="streamView.heroSubtitle" data-ui-kind="text">
+      Музыка подстраивается под ваш ритм, вкусы и реакции в реальном времени
+    </p>
+
+    <div class="stream-plugin-warning" id="streamPluginWarning" data-ui="streamView.pluginWarning" data-ui-kind="container" style="display: none;">
+      <span class="stream-warning-icon"><span data-icon="alert" data-icon-size="20"></span></span>
+      <div class="stream-warning-content">
+        <span class="stream-warning-title">Плагины для скачивания музыки не установлены</span>
+        <span class="stream-warning-text">Новые треки будут воспроизводиться в 30-секундном демо-режиме (Deezer Previews). Для автоматического сохранения полных треков включите плагин скачивания в настройках сервера.</span>
+      </div>
+    </div>
+
+    <div class="stream-seed-wrapper" id="streamSeedWrapper" data-ui="streamView.seedWrapper" data-ui-kind="container" style="display: none;">
+      <button type="button" class="btn-start-stream-from-track" id="btnStartStreamFromTrack" data-ui="streamView.seedBtn" data-ui-kind="action">
+        <span class="seed-btn-icon"><span data-icon="sparkles" data-icon-size="16"></span></span>
+        <span class="seed-btn-label" id="btnStartStreamFromTrackLabel" data-ui="streamView.seedLabel" data-ui-kind="text">Запустить Поток на основе этого трека</span>
+      </button>
+    </div>
+
+    <div class="stream-now-playing" id="streamNowPlaying" data-ui="streamView.nowPlaying" data-ui-kind="container">
+      <div class="stream-np-cover-wrap">
+        <img src="" alt="" class="stream-np-cover" id="streamNpCover" data-ui="streamView.npCover" data-ui-kind="media" style="display: none;">
+        <div class="stream-np-placeholder" id="streamNpPlaceholder" data-ui="streamView.npPlaceholder" data-ui-kind="container">
+          <span data-icon="music" data-icon-size="20"></span>
+        </div>
+        <div class="stream-np-eq" id="streamNpEq" data-ui="streamView.npEq" data-ui-kind="state">
+          <span class="eq-bar"></span>
+          <span class="eq-bar"></span>
+          <span class="eq-bar"></span>
+        </div>
+      </div>
+      <div class="stream-np-info">
+        <div class="stream-np-title" id="streamNpTitle" data-ui="streamView.npTitle" data-ui-kind="text">Поток готов к запуску</div>
+        <div class="stream-np-artist" id="streamNpArtist" data-ui="streamView.npArtist" data-ui-kind="text">Нажмите на сферу для старта</div>
+      </div>
+      <div class="stream-np-actions" data-ui="streamView.npActions" data-ui-kind="container">
+        <button class="stream-np-btn btn-np-like" id="btnStreamLike" data-ui="streamView.npLikeBtn" data-ui-kind="action" data-ui-variant="icon" title="Нравится">
+          <span data-icon="heart" data-icon-size="18"></span>
+        </button>
+        <button class="stream-np-btn btn-np-dislike" id="btnStreamDislike" data-ui="streamView.npDislikeBtn" data-ui-kind="action" data-ui-variant="icon" title="Не нравится (пропустить)">
+          <span data-icon="thumbsDown" data-icon-size="18"></span>
+        </button>
+        <button class="stream-np-btn btn-np-next" id="btnStreamNext" data-ui="streamView.npNextBtn" data-ui-kind="action" data-ui-variant="icon" title="Следующий трек">
+          <span data-icon="skipForward" data-icon-size="18"></span>
+        </button>
+      </div>
+    </div>
+
+    <div class="stream-controls-dock">
+      <div class="stream-dock-section">
+        <div class="stream-section-header">
+          <span class="stream-section-caption">НАСТРОЕНИЕ</span>
+        </div>
+        <div class="stream-mood-chips">
+          <button class="mood-chip stream-mood-chip active" data-mood="default" data-ui="streamView.moodChips" data-ui-kind="collection" title="Все подряд без ограничений">
+            <span class="mood-icon-wrap icon-sparkles"><span data-icon="sparkles" data-icon-size="16"></span></span>
+            <span>Все подряд</span>
+          </button>
+          <button class="mood-chip stream-mood-chip" data-mood="energy" data-ui="streamView.moodChips" data-ui-kind="collection" title="Высокий темп и драйв">
+            <span class="mood-icon-wrap icon-energy"><span data-icon="flame" data-icon-size="16"></span></span>
+            <span>Бодрое</span>
+          </button>
+          <button class="mood-chip stream-mood-chip" data-mood="chill" data-ui="streamView.moodChips" data-ui-kind="collection" title="Спокойный и чилловый ритм">
+            <span class="mood-icon-wrap icon-chill"><span data-icon="moon" data-icon-size="16"></span></span>
+            <span>Спокойное</span>
+          </button>
+          <button class="mood-chip stream-mood-chip" data-mood="happy" data-ui="streamView.moodChips" data-ui-kind="collection" title="Позитивная и яркая музыка">
+            <span class="mood-icon-wrap icon-happy"><span data-icon="sun" data-icon-size="16"></span></span>
+            <span>Радостное</span>
+          </button>
+          <button class="mood-chip stream-mood-chip" data-mood="sad" data-ui="streamView.moodChips" data-ui-kind="collection" title="Меланхоличные и глубокие треки">
+            <span class="mood-icon-wrap icon-sad"><span data-icon="cloudRain" data-icon-size="16"></span></span>
+            <span>Грустное</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="stream-dock-divider"></div>
+
+      <div class="stream-dock-section">
+        <div class="stream-section-header">
+          <span class="stream-section-caption">НОВАЯ МУЗЫКА</span>
+        </div>
+        <div class="stream-discovery-chips">
+          <button class="stream-discovery-chip" data-ratio="0.0" data-ui="streamView.discoveryChips" data-ui-kind="collection" title="Только треки из моей коллекции">
+            <span>Только знакомое</span>
+            <span class="chip-tag">0%</span>
+          </button>
+          <button class="stream-discovery-chip" data-ratio="0.1" data-ui="streamView.discoveryChips" data-ui-kind="collection" title="Редко подмешивать новые открытия">
+            <span>Редко</span>
+            <span class="chip-tag">10%</span>
+          </button>
+          <button class="stream-discovery-chip active" data-ratio="0.2" data-ui="streamView.discoveryChips" data-ui-kind="collection" title="Сбалансированный поток открытий (по умолчанию)">
+            <span>Иногда</span>
+            <span class="chip-tag">20%</span>
+          </button>
+          <button class="stream-discovery-chip" data-ratio="0.4" data-ui="streamView.discoveryChips" data-ui-kind="collection" title="Часто знакомить с новой музыкой">
+            <span>Часто</span>
+            <span class="chip-tag">40%</span>
+          </button>
+          <button class="stream-discovery-chip" data-ratio="1.0" data-ui="streamView.discoveryChips" data-ui-kind="collection" title="Только новые треки и свежие открытия">
+            <span>Только новое</span>
+            <span class="chip-tag">100%</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

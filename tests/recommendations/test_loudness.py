@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 import pytest
 from unittest.mock import patch, MagicMock
 from recommendations.loudness import measure_track_loudness
@@ -97,3 +99,65 @@ def test_streaming_endpoint_loudness_headers(client, auth_headers, db_session, t
     assert res.headers.get("X-Audio-Gain-dB") == "-2.6"
     assert res.headers.get("X-Audio-Loudness-LUFS") == "-11.4"
     assert res.headers.get("X-Audio-Peak-dB") == "-0.2"
+
+
+def test_measure_track_loudness_uses_audio_only_flags():
+    """Проверяет, что замер громкости выбирает только аудиопоток и отключает видео/обложки (-vn -sn -dn)."""
+    dummy_stderr = """
+[Parsed_ebur128_0 @ 0x123] Summary:
+  Integrated loudness:
+    I:         -14.0 LUFS
+  Loudness range:
+    LRA:         5.0 LU
+  True peak:
+    Peak:       -1.5 dBFS
+"""
+    with patch("os.path.exists", return_value=True):
+        with patch("subprocess.Popen") as mock_popen:
+            process_mock = MagicMock()
+            process_mock.returncode = 0
+            process_mock.communicate.return_value = (b"", dummy_stderr.encode("utf-8"))
+            mock_popen.return_value = process_mock
+
+            res = measure_track_loudness("/fake/with_cover.m4a", target_lufs=-14.0)
+            assert res is not None
+            cmd = mock_popen.call_args[0][0]
+            assert "-map" in cmd and "0:a:0" in cmd
+            assert "-vn" in cmd and "-sn" in cmd and "-dn" in cmd
+            assert "-af" in cmd and "ebur128=peak=true" in cmd
+            assert "-filter_complex" not in cmd
+
+
+def test_measure_track_loudness_succeeds_with_corrupted_embedded_cover(tmp_path):
+    """Интеграционный тест: битая вшитая обложка не должна ломать замер громкости рабочего аудиопотока."""
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg не установлен в текущем окружении")
+
+    from mutagen.id3 import ID3, APIC
+
+    sample_mp3 = tmp_path / "corrupt_cover.mp3"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "lavfi",
+            "-i", "sine=frequency=440:duration=2",
+            "-c:a", "libmp3lame", "-b:a", "128k",
+            str(sample_mp3),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    tags = ID3()
+    tags.add(APIC(
+        encoding=3,
+        mime="image/jpeg",
+        type=3,
+        desc="CorruptCover",
+        data=b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xdaGARBAGE",
+    ))
+    tags.save(str(sample_mp3))
+
+    res = measure_track_loudness(str(sample_mp3), target_lufs=-14.0)
+    assert res is not None
+    assert -40.0 < res["loudness_lufs"] < -5.0
+    assert -20.0 <= res["gain_db"] <= 15.0

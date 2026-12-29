@@ -1,0 +1,33 @@
+<div class="lyrics-overlay" id="lyricsOverlay" data-ui="lyrics.overlay" data-ui-kind="overlay">
+  <div class="lyrics-backdrop" id="lyricsBackdrop">
+    <img id="lyricsBackdropCover" data-ui="lyrics.backdropCover" data-ui-kind="media" class="lyrics-backdrop-img" src="" alt="" style="display: none;" />
+    <div class="lyrics-backdrop-gradient"></div>
+  </div>
+
+  <header class="lyrics-overlay-header">
+    <div class="lyrics-header-left">
+      <img id="lyricsHeaderCover" data-ui="lyrics.headerCover" data-ui-kind="media" class="lyrics-header-cover" src="" alt="" style="display: none;" />
+      <div class="lyrics-header-meta">
+        <div class="lyrics-badge-indicator">
+          <span class="lyrics-badge-pulse"></span>
+          <span>Текст песни • Караоке</span>
+        </div>
+        <h2 id="lyricsHeaderTitle" data-ui="lyrics.headerTitle" data-ui-kind="text" class="lyrics-header-title">Трек не выбран</h2>
+        <div id="lyricsHeaderArtist" data-ui="lyrics.headerArtist" data-ui-kind="text" class="lyrics-header-artist">Sentinel Music</div>
+      </div>
+    </div>
+
+    <div class="lyrics-header-actions">
+      <button class="lyrics-btn-action" id="btnRefreshLyrics" data-ui="lyrics.refreshBtn" data-ui-kind="action" data-ui-variant="icon" title="Перезагрузить текст (если найден не тот или устарел)">
+        <span data-icon="refresh" data-icon-size="16"></span>
+      </button>
+      <button class="lyrics-btn-close" id="btnCloseLyrics" data-ui="lyrics.closeBtn" data-ui-kind="action" data-ui-variant="icon" title="Свернуть текст песни (L или Esc)">
+        <span data-icon="close" data-icon-size="18"></span>
+      </button>
+    </div>
+  </header>
+
+  <div class="lyrics-content-scroll" id="lyricsContainer" data-ui="lyrics.container" data-ui-kind="container">
+    <div class="lyrics-empty-state">Включите трек для отображения синхронизированного караоке-текста</div>
+  </div>
+</div>

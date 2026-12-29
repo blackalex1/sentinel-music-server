@@ -8,19 +8,17 @@ import { state, updateState, onStateChange } from '../core/state.js';
 import { fetchStreamNext, fetchStreamCapability, fetchAnalyticsStatus, startAnalytics, sendReaction } from '../api.js';
 import { getApiBase, buildCoverUrl } from '../config.js';
 import { playTrack, togglePlay } from '../player.js';
+import { escapeHtml } from '../ui/toast.js';
 import { icon } from '../core/icons.js';
+import { ui } from '../../facade/index.js';
 
 function notifyToast(message, toastIcon) {
   window.dispatchEvent(new CustomEvent('app:toast', { detail: { message, icon: toastIcon } }));
 }
 
-function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text == null ? '' : String(text);
-  return div.innerHTML;
-}
-
 let isLoadingStreamTrack = false;
+let pendingStreamReload = false;
+let streamLoadGeneration = 0;
 let analyticsPollingTimer = null;
 let streamCapability = null;
 
@@ -29,10 +27,7 @@ export async function checkStreamCapability() {
     const data = await fetchStreamCapability();
     if (data) {
       streamCapability = data;
-      const warningEl = document.getElementById('streamPluginWarning');
-      if (warningEl) {
-        warningEl.style.display = !data.has_ingestion_plugins ? 'flex' : 'none';
-      }
+      ui.setVisible('streamView.pluginWarning', !data.has_ingestion_plugins, { display: 'flex' });
     }
   } catch (err) {
     console.warn('Не удалось проверить возможности Потока:', err);
@@ -70,39 +65,26 @@ export function initStream() {
   });
 
   // Кнопка запуска Потока на основе текущего трека
-  const btnStartStreamFromTrack = document.getElementById('btnStartStreamFromTrack');
-  if (btnStartStreamFromTrack) {
-    btnStartStreamFromTrack.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (state.currentTrack) {
-        startStreamFromCurrentTrack(state.currentTrack);
-      } else {
-        startStream();
-      }
-    });
-  }
+  ui.on('streamView.seedBtn', 'click', (e) => {
+    e.stopPropagation();
+    if (state.currentTrack) {
+      startStreamFromCurrentTrack(state.currentTrack);
+    } else {
+      startStream();
+    }
+  });
 
   // Привязка клика по сфере Потока
-  const orbContainerLarge = document.getElementById('streamOrbContainerLarge');
-  const streamOrbLargeBtn = document.getElementById('streamOrbLargeBtn');
-
-  if (orbContainerLarge) {
-    orbContainerLarge.addEventListener('click', () => {
-      handleOrbClick();
-    });
-  }
-
-  if (streamOrbLargeBtn) {
-    streamOrbLargeBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      handleOrbClick();
-    });
-  }
+  ui.on('streamView.orbContainer', 'click', () => handleOrbClick());
+  ui.on('streamView.orbBtn', 'click', (e) => {
+    e.stopPropagation();
+    handleOrbClick();
+  });
 
   // Привязка действий карточки текущего трека в Потоке
-  const btnLike = document.getElementById('btnStreamLike');
-  const btnDislike = document.getElementById('btnStreamDislike');
-  const btnNext = document.getElementById('btnStreamNext');
+  const btnLike = ui.el('streamView.npLikeBtn');
+  const btnDislike = ui.el('streamView.npDislikeBtn');
+  const btnNext = ui.el('streamView.npNextBtn');
 
   if (btnLike) {
     btnLike.addEventListener('click', (e) => {
@@ -234,9 +216,17 @@ export async function toggleStream() {
 /**
  * Загрузка следующего трека Потока с учетом настроения, недавних треков и частоты открытий.
  */
-export async function loadNextStreamTrack() {
-  if (isLoadingStreamTrack) return;
+export async function loadNextStreamTrack(forceReload = false) {
+  if (forceReload) {
+    streamLoadGeneration++;
+  }
+  if (isLoadingStreamTrack) {
+    pendingStreamReload = true;
+    streamLoadGeneration++;
+    return;
+  }
   isLoadingStreamTrack = true;
+  const reqGen = streamLoadGeneration;
 
   try {
     const curId = state.currentTrack ? state.currentTrack.id : null;
@@ -263,8 +253,14 @@ export async function loadNextStreamTrack() {
       recentIds: recentIds,
       discoveryRatio: discoveryRatio,
       consecutiveArtist: consecutiveArtist,
-      consecutiveCount: consecutiveCount
+      consecutiveCount: consecutiveCount,
+      tzOffsetMinutes: -(new Date().getTimezoneOffset())
     });
+
+    if (reqGen !== streamLoadGeneration) {
+      pendingStreamReload = true;
+      return;
+    }
 
     if (track) {
       playTrack(track, null, true);
@@ -279,6 +275,10 @@ export async function loadNextStreamTrack() {
     console.warn('Не удалось загрузить следующий трек Потока:', err);
   } finally {
     isLoadingStreamTrack = false;
+    if (pendingStreamReload) {
+      pendingStreamReload = false;
+      loadNextStreamTrack();
+    }
   }
 }
 
@@ -289,12 +289,12 @@ export function setStreamMood(mood) {
   updateState('streamMood', mood);
 
   // Обновляем визуальный активный чип на всех экранах
-  document.querySelectorAll('.mood-chip, .stream-mood-chip').forEach(chip => {
+  ui.all('streamView.moodChips').forEach(chip => {
     chip.classList.toggle('active', chip.dataset.mood === mood);
   });
 
   // Динамически меняем свечение ауры на экране Потока
-  const streamContainer = document.getElementById('viewStream');
+  const streamContainer = ui.el('streamView.root');
   if (streamContainer) {
     streamContainer.dataset.mood = mood;
   }
@@ -302,14 +302,14 @@ export function setStreamMood(mood) {
   // Оповещаем UI о смене настроения для фильтрации треков на главной
   window.dispatchEvent(new CustomEvent('stream:mood-changed', { detail: { mood } }));
 
-  // Если Поток уже играет, плавно переключаем на трек в новом настроении
+  // Если Поток уже играет, плавно переключаем на трек в новом настроении (даже во время текущей загрузки)
   if (state.isStreamActive) {
-    loadNextStreamTrack();
+    loadNextStreamTrack(true);
   }
 }
 
 function initMoodChips() {
-  const chips = document.querySelectorAll('.mood-chip, .stream-mood-chip');
+  const chips = ui.all('streamView.moodChips');
   chips.forEach(chip => {
     chip.addEventListener('click', () => {
       const mood = chip.dataset.mood || 'default';
@@ -322,13 +322,13 @@ function initMoodChips() {
  * Настройка селектора частоты новых треков (Discovery Ratio).
  */
 function initDiscoveryChips() {
-  const chips = document.querySelectorAll('.discovery-chip, .stream-discovery-chip');
+  const chips = ui.all('streamView.discoveryChips');
   chips.forEach(chip => {
     chip.addEventListener('click', () => {
       const ratio = parseFloat(chip.dataset.ratio ?? '0.2');
       updateState('discoveryRatio', ratio);
 
-      document.querySelectorAll('.discovery-chip, .stream-discovery-chip').forEach(c => {
+      ui.all('streamView.discoveryChips').forEach(c => {
         c.classList.toggle('active', parseFloat(c.dataset.ratio) === ratio);
       });
 
@@ -339,20 +339,39 @@ function initDiscoveryChips() {
 
       // Если Поток уже активен — немедленно переключаем трек в соответствии с новой частотой открытий!
       if (state.isStreamActive) {
-        loadNextStreamTrack();
+        loadNextStreamTrack(true);
       }
     });
   });
 }
 
 let isPollingAnalytics = false;
-let analyticsInterval = null;
+let analyticsTimeoutId = null;
+
+function scheduleNextAnalyticsPoll(delayMs) {
+  if (analyticsTimeoutId) {
+    clearTimeout(analyticsTimeoutId);
+    analyticsTimeoutId = null;
+  }
+  if (typeof document !== 'undefined' && document.hidden) {
+    return;
+  }
+  analyticsTimeoutId = setTimeout(() => {
+    pollAnalyticsStatus();
+  }, delayMs);
+}
 
 /**
  * Инициализация и динамическое обновление виджета психоакустической аналитики в реальном времени.
  */
 export async function initAnalyticsWidget() {
-  const btnStart = document.getElementById('btnStartAnalytics');
+  const btnStart = ui.el('mainView.startAnalyticsBtn');
+  const resetStartBtn = () => {
+    if (!btnStart) return;
+    btnStart.disabled = false;
+    btnStart.innerHTML = `${icon('zap', { size: 14 })} Запустить анализ`;
+  };
+
   if (btnStart) {
     btnStart.addEventListener('click', async () => {
       btnStart.disabled = true;
@@ -364,6 +383,7 @@ export async function initAnalyticsWidget() {
             detail: 'Психоакустический анализ фонотеки запущен в фоне'
           }));
         } else {
+          resetStartBtn();
           window.dispatchEvent(new CustomEvent('app:toast', {
             detail: { message: 'Недостаточно прав или не удалось запустить анализ', icon: 'alert' }
           }));
@@ -371,15 +391,32 @@ export async function initAnalyticsWidget() {
         await pollAnalyticsStatus();
       } catch (err) {
         console.error('Ошибка старта аналитики:', err);
+        resetStartBtn();
+        window.dispatchEvent(new CustomEvent('app:toast', {
+          detail: { message: 'Не удалось запустить анализ фонотеки', icon: 'alert' }
+        }));
       }
     });
   }
 
-  // Мгновенный первый запрос статуса (сам выставит адаптивный интервал)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (analyticsTimeoutId) {
+          clearTimeout(analyticsTimeoutId);
+          analyticsTimeoutId = null;
+        }
+      } else {
+        pollAnalyticsStatus();
+      }
+    });
+  }
+
   await pollAnalyticsStatus();
 }
 
 export async function pollAnalyticsStatus() {
+  if (typeof document !== 'undefined' && document.hidden) return;
   if (isPollingAnalytics) return;
   isPollingAnalytics = true;
 
@@ -387,25 +424,24 @@ export async function pollAnalyticsStatus() {
     const data = await fetchAnalyticsStatus();
     if (data) {
       updateAnalyticsUI(data);
-      // Если идет фоновый расчет — опрашиваем каждые 2.5с, иначе редко (каждые 30с)
       const nextDelay = data.is_running ? 2500 : 30000;
-      if (analyticsInterval) clearInterval(analyticsInterval);
-      analyticsInterval = setInterval(() => {
-        pollAnalyticsStatus();
-      }, nextDelay);
+      scheduleNextAnalyticsPoll(nextDelay);
+    } else {
+      scheduleNextAnalyticsPoll(30000);
     }
   } catch (e) {
     console.warn('Не удалось обновить статус аналитики:', e);
+    scheduleNextAnalyticsPoll(30000);
   } finally {
     isPollingAnalytics = false;
   }
 }
 
 function updateAnalyticsUI(data) {
-  const statusEl = document.getElementById('analyticsStatusText');
-  const moodsEl = document.getElementById('analyticsMoodsText');
-  const btnStart = document.getElementById('btnStartAnalytics');
-  const progressFill = document.getElementById('analyticsProgressFill');
+  const statusEl = ui.el('mainView.analyticsStatusText');
+  const moodsEl = ui.el('mainView.analyticsMoodsText');
+  const btnStart = ui.el('mainView.startAnalyticsBtn');
+  const progressFill = ui.el('mainView.analyticsProgressFill');
 
   if (progressFill) {
     progressFill.style.width = `${data.progress_percent}%`;
@@ -427,7 +463,8 @@ function updateAnalyticsUI(data) {
   }
 
   if (btnStart) {
-    if (data.is_running) {
+    const isAdminUser = Boolean(state.currentUser?.is_admin);
+    if (!isAdminUser || data.is_running) {
       btnStart.style.display = 'none';
     } else if (data.unanalyzed_tracks > 0) {
       btnStart.style.display = 'inline-flex';
@@ -442,10 +479,10 @@ function updateAnalyticsUI(data) {
 function updateOrbUI(isPlaying) {
   const isStreamPlaying = isPlaying && !!state.isStreamActive;
 
-  const streamStage = document.getElementById('streamOrbStage');
-  const streamLargeIcon = document.getElementById('streamOrbLargeIcon');
-  const streamOrbLargeBtn = document.getElementById('streamOrbLargeBtn');
-  const streamEq = document.getElementById('streamNpEq');
+  const streamStage = ui.el('streamView.orbStage');
+  const streamLargeIcon = ui.el('streamView.orbIcon');
+  const streamOrbLargeBtn = ui.el('streamView.orbBtn');
+  const streamEq = ui.el('streamView.npEq');
 
   if (streamStage) {
     streamStage.classList.toggle('playing', isStreamPlaying);
@@ -474,20 +511,20 @@ export function updateStreamStatusUI() {
   const isStream = !!state.isStreamActive;
   const track = state.currentTrack;
 
-  const headerBadge = document.querySelector('.stream-header-badge');
-  const badgeText = headerBadge ? headerBadge.querySelector('.stream-badge-text') : null;
-  const badgePulse = headerBadge ? headerBadge.querySelector('.stream-badge-pulse') : null;
-  const heroSubtitle = document.getElementById('streamHeroSubtitle');
-  const seedWrapper = document.getElementById('streamSeedWrapper');
-  const seedBtnLabel = document.getElementById('btnStartStreamFromTrackLabel');
-  const nowPlayingCard = document.getElementById('streamNowPlaying');
+  const headerBadge = ui.el('streamView.headerBadge');
+  const badgeText = ui.el('streamView.badgeText');
+  const badgePulse = ui.el('streamView.badgePulse');
+  const heroSubtitle = ui.el('streamView.heroSubtitle');
+  const seedWrapper = ui.el('streamView.seedWrapper');
+  const seedBtnLabel = ui.el('streamView.seedLabel');
+  const nowPlayingCard = ui.el('streamView.nowPlaying');
 
-  const npTitle = document.getElementById('streamNpTitle');
-  const npArtist = document.getElementById('streamNpArtist');
-  const npCover = document.getElementById('streamNpCover');
-  const npPlaceholder = document.getElementById('streamNpPlaceholder');
-  const npActions = document.querySelector('.stream-np-actions');
-  const btnLike = document.getElementById('btnStreamLike');
+  const npTitle = ui.el('streamView.npTitle');
+  const npArtist = ui.el('streamView.npArtist');
+  const npCover = ui.el('streamView.npCover');
+  const npPlaceholder = ui.el('streamView.npPlaceholder');
+  const npActions = ui.el('streamView.npActions');
+  const btnLike = ui.el('streamView.npLikeBtn');
 
   if (isStream) {
     // === РЕЖИМ: АКТИВНЫЙ ПОТОК ===
@@ -551,7 +588,7 @@ export function updateStreamStatusUI() {
         heroSubtitle.textContent = `Поток не запущен • В фонотеке играет: ${track.artist} — ${track.title}`;
       }
       if (seedWrapper) seedWrapper.style.display = 'flex';
-      const seedBtn = document.getElementById('btnStartStreamFromTrack');
+      const seedBtn = ui.el('streamView.seedBtn');
       if (seedBtn) {
         seedBtn.title = `Запустить Поток на основе «${track.artist} — ${track.title}»`;
       }
@@ -574,8 +611,5 @@ function updateStreamCardTrackInfo(track) {
 }
 
 function updateStreamButtonsUI(isActive) {
-  const sidebarItem = document.getElementById('navItemStream');
-  if (sidebarItem) {
-    sidebarItem.classList.toggle('active', isActive);
-  }
+  ui.toggleClass('app.navStreamBtn', 'active', isActive);
 }

@@ -17,7 +17,7 @@ class UnifiedCandidate:
     version_type: str = "original"
     version_label: str = "Original"
     format: str = "mp3"
-    bitrate: int = 320
+    bitrate: int = 0
     duration: str = ""
     dl_url: Optional[str] = None
     song_url: Optional[str] = None
@@ -49,7 +49,7 @@ def make_candidate(
     version_type: str = "original",
     version_label: str = "Original",
     format: str = "mp3",
-    bitrate: int = 320,
+    bitrate: Optional[int] = None,
     duration: str = "",
     dl_url: Optional[str] = None,
     song_url: Optional[str] = None,
@@ -77,7 +77,7 @@ def make_candidate(
         version_type=version_type.lower().replace(" ", "_"),
         version_label=version_label,
         format=format.lower(),
-        bitrate=int(bitrate) if bitrate else 320,
+        bitrate=int(bitrate) if bitrate is not None else 0,
         duration=duration.strip() if duration else "",
         dl_url=dl_url,
         song_url=song_url,

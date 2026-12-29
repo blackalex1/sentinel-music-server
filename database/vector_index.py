@@ -161,9 +161,9 @@ def find_nearest_tracks(
                 except Exception:
                     pass
 
-    # 2. Программный фоллбэк (SQLite / fallback)
+    # 2. Программный фоллбэк (SQLite / fallback): сканируем всю библиотеку облегчённо без потолка limit(500)
     query = (
-        db.query(Track)
+        db.query(Track.id, Track.embedding_json)
         .filter(Track.is_discovery == False)
         .filter(Track.embedding_json.isnot(None))
     )
@@ -172,16 +172,22 @@ def find_nearest_tracks(
     if mood and mood not in ("default", "all"):
         query = apply_mood_filter(query, mood)
 
-    pool = query.limit(500).all()
-    if not pool:
+    rows = query.all()
+    if not rows:
         return []
 
     scored = []
-    for t in pool:
-        v = deserialize_vector(t.embedding_json)
+    for tid, emb_json in rows:
+        v = deserialize_vector(emb_json)
         if v and len(v) == 16:
             sim = cosine_similarity(target_vector, v)
-            scored.append((sim, t))
+            scored.append((sim, tid))
+
+    if not scored:
+        return []
 
     scored.sort(key=lambda x: x[0], reverse=True)
-    return [t for _, t in scored[:limit]]
+    top_ids = [tid for _, tid in scored[:limit]]
+    tracks = db.query(Track).filter(Track.id.in_(top_ids)).all()
+    id_map = {t.id: t for t in tracks}
+    return [id_map[tid] for tid in top_ids if tid in id_map]

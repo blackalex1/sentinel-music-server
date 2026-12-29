@@ -16,46 +16,25 @@ import {
   clearHistory,
   playHistoryTrack
 } from './player.js';
+import { escapeHtml } from './ui/toast.js';
 import { icon } from './core/icons.js';
+import { ui } from '../facade/index.js';
 
 let activeTab = 'queue'; // 'queue' | 'history'
 
 export function initQueueUI() {
-  const btnToggle = document.getElementById('btnPlayerQueue');
-  const btnClose = document.getElementById('btnCloseQueue');
-  const btnClearUpcoming = document.getElementById('btnClearQueue');
-  const btnClearHist = document.getElementById('btnClearHistory');
-  const drawer = document.getElementById('queueDrawer');
+  const btnToggle = ui.el('player.queueBtn');
+  const drawer = ui.el('queue.drawer');
 
-  if (btnToggle) {
-    btnToggle.addEventListener('click', () => {
-      toggleQueueDrawer();
-    });
-  }
-
-  if (btnClose) {
-    btnClose.addEventListener('click', () => {
-      toggleQueueDrawer(false);
-    });
-  }
-
-  if (btnClearUpcoming) {
-    btnClearUpcoming.addEventListener('click', () => {
-      clearUpcomingQueue();
-    });
-  }
-
-  if (btnClearHist) {
-    btnClearHist.addEventListener('click', () => {
-      clearHistory();
-    });
-  }
+  ui.on('player.queueBtn', 'click', () => toggleQueueDrawer());
+  ui.on('queue.closeBtn', 'click', () => toggleQueueDrawer(false));
+  ui.on('queue.clearQueueBtn', 'click', () => clearUpcomingQueue());
+  ui.on('queue.clearHistoryBtn', 'click', () => clearHistory());
 
   // Переключение вкладок «Очередь» / «История»
-  document.querySelectorAll('.queue-tab').forEach(tab => {
+  ui.all('queue.tabs').forEach((tab) => {
     tab.addEventListener('click', () => {
-      const target = tab.dataset.tab;
-      switchQueueTab(target);
+      switchQueueTab(tab.dataset.tab);
     });
   });
 
@@ -107,8 +86,8 @@ export function initQueueUI() {
  * Открытие/закрытие боковой панели очереди.
  */
 export function toggleQueueDrawer(forceOpen = null) {
-  const drawer = document.getElementById('queueDrawer');
-  const btnToggle = document.getElementById('btnPlayerQueue');
+  const drawer = ui.el('queue.drawer');
+  const btnToggle = ui.el('player.queueBtn');
   if (!drawer) return;
 
   const nextState = forceOpen !== null ? forceOpen : !state.isQueueOpen;
@@ -133,15 +112,12 @@ export function toggleQueueDrawer(forceOpen = null) {
 function switchQueueTab(tabName) {
   activeTab = tabName;
 
-  document.querySelectorAll('.queue-tab').forEach(tab => {
+  ui.all('queue.tabs').forEach((tab) => {
     tab.classList.toggle('active', tab.dataset.tab === tabName);
   });
 
-  const tabUpcoming = document.getElementById('queueTabUpcoming');
-  const tabHistory = document.getElementById('queueTabHistory');
-
-  if (tabUpcoming) tabUpcoming.style.display = tabName === 'queue' ? 'block' : 'none';
-  if (tabHistory) tabHistory.style.display = tabName === 'history' ? 'block' : 'none';
+  ui.setVisible('queue.upcomingPanel', tabName === 'queue', { display: 'block' });
+  ui.setVisible('queue.historyPanel', tabName === 'history', { display: 'block' });
 }
 
 /**
@@ -152,10 +128,7 @@ function updateQueueBadge() {
     ? Math.max(0, state.queue.length - 1 - state.queueIndex)
     : 0;
 
-  const countBadge = document.getElementById('queueUpcomingCount');
-  if (countBadge) {
-    countBadge.textContent = upcomingCount;
-  }
+  ui.setText('queue.upcomingCount', upcomingCount);
 }
 
 /**
@@ -172,7 +145,7 @@ export function renderQueue() {
  * Отрисовка карточки текущего играющего трека.
  */
 function renderNowPlayingCard() {
-  const container = document.getElementById('queueNowPlayingCard');
+  const container = ui.el('queue.nowPlayingCard');
   if (!container) return;
 
   const track = state.currentTrack;
@@ -219,15 +192,14 @@ function renderNowPlayingCard() {
  * Отрисовка списка предстоящих треков (Up Next).
  */
 function renderUpcomingList() {
-  const container = document.getElementById('queueUpcomingList');
+  const container = ui.el('queue.upcomingList');
   if (!container) return;
 
   const queue = state.queue || [];
   const currentIndex = state.queueIndex >= 0 ? state.queueIndex : 0;
   const upcomingTracks = queue.slice(currentIndex + 1);
 
-  const countEl = document.getElementById('queueUpcomingCount');
-  if (countEl) countEl.textContent = upcomingTracks.length;
+  ui.setText('queue.upcomingCount', upcomingTracks.length);
 
   if (upcomingTracks.length === 0) {
     container.innerHTML = `
@@ -287,7 +259,7 @@ function renderUpcomingList() {
  * Отрисовка списка проигранных ранее треков (History).
  */
 function renderHistoryList() {
-  const container = document.getElementById('queueHistoryList');
+  const container = ui.el('queue.historyList');
   if (!container) return;
 
   const currentTrack = state.currentTrack;
@@ -309,8 +281,7 @@ function renderHistoryList() {
     }
   }
 
-  const countEl = document.getElementById('queueHistoryCount');
-  if (countEl) countEl.textContent = historyList.length;
+  ui.setText('queue.historyCount', historyList.length);
 
   if (historyList.length === 0) {
     container.innerHTML = `
@@ -355,15 +326,10 @@ function renderHistoryList() {
 }
 
 function updateQueueNowPlayingStatus() {
-  const bars = document.querySelectorAll('#queueNowPlayingCard .playing-bar');
+  const card = ui.el('queue.nowPlayingCard');
+  const bars = card ? card.querySelectorAll('.playing-bar') : [];
   const isPlaying = state.isPlaying;
   bars.forEach(bar => {
     bar.style.animationPlayState = isPlaying ? 'running' : 'paused';
   });
-}
-
-function escapeHtml(text) {
-  if (!text) return '';
-  const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
-  return String(text).replace(/[&<>"']/g, m => map[m]);
 }

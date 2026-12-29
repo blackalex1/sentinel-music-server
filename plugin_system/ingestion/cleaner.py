@@ -20,10 +20,15 @@ def clean_query(text: str) -> str:
     return " ".join(text.split()).strip()
 
 
-def normalize_tokens(text: str) -> List[str]:
-    """Разбивает строку на нормализованные токены без пунктуации."""
-    clean = re.sub(r'[^\w\s]', ' ', text.lower(), flags=re.UNICODE)
-    return [w for w in clean.split() if len(w) >= 2]
+def normalize_tokens(text: str, allow_single_char_fallback: bool = False) -> List[str]:
+    """Разбивает строку на нормализованные токены (заменяя '_' и пунктуацию, с нормой 'ё'->'е')."""
+    if not text:
+        return []
+    clean = re.sub(r'[\W_]+', ' ', text.lower().replace("ё", "е"), flags=re.UNICODE)
+    words = [w for w in clean.split() if len(w) >= 2]
+    if not words and allow_single_char_fallback:
+        words = [w for w in clean.split() if w]
+    return words
 
 
 def detect_version_type(title: str) -> Tuple[str, str]:
@@ -97,13 +102,14 @@ def score_candidate_match(
     Возвращает отрицательное число (< 0), если трек не подходит (штраф за нежелательные модификации,
     несовпадение артиста или названия). При совпадении возвращает положительный score (0..100).
     """
-    c_tit_l = c_tit.lower()
-    q_tit_l = q_tit.lower()
-    c_art_l = c_art.lower()
-    q_art_l = q_art.lower()
-    comb_text = f"{c_art_l} {c_tit_l} {c_path.lower()}".strip()
-    q_comb = f"{q_art_l} {q_tit_l}".strip()
-    comb_tokens = set(normalize_tokens(comb_text))
+    c_tit_l = c_tit.lower().replace("ё", "е")
+    q_tit_l = q_tit.lower().replace("ё", "е")
+    c_art_l = c_art.lower().replace("ё", "е")
+    q_art_l = q_art.lower().replace("ё", "е")
+    comb_raw = f"{c_art_l} {c_tit_l} {c_path.lower().replace('ё', 'е')}".strip()
+    comb_text = re.sub(r'[\W_]+', ' ', comb_raw, flags=re.UNICODE).strip()
+    q_comb = re.sub(r'[\W_]+', ' ', f"{q_art_l} {q_tit_l}", flags=re.UNICODE).strip()
+    comb_tokens = set(normalize_tokens(comb_text, allow_single_char_fallback=True))
 
     # 1. Запрещенные модификации (по границам слов), если их не было в исходном запросе
     unwanted = [
@@ -117,14 +123,23 @@ def score_candidate_match(
             return -1
 
     # 2. Проверка схожести названия
-    clean_q_tit = re.sub(r'[^\w\s]', '', re.sub(r'\(.*?\)|\[.*?\]', '', q_tit_l)).strip()
-    clean_c_tit = re.sub(r'[^\w\s]', '', re.sub(r'\(.*?\)|\[.*?\]', '', c_tit_l)).strip()
+    clean_q_tit = re.sub(r'[\W_]+', ' ', re.sub(r'\(.*?\)|\[.*?\]', ' ', q_tit_l)).strip()
+    clean_q_tit = " ".join(clean_q_tit.split())
+    clean_c_tit = re.sub(r'[\W_]+', ' ', re.sub(r'\(.*?\)|\[.*?\]', ' ', c_tit_l)).strip()
+    clean_c_tit = " ".join(clean_c_tit.split())
     sim = difflib.SequenceMatcher(None, clean_q_tit, clean_c_tit).ratio()
-    is_sub = (clean_q_tit in clean_c_tit or clean_c_tit in clean_q_tit) and len(clean_q_tit) >= 3
+    is_sub = bool(
+        (len(clean_q_tit) >= 3 and re.search(rf'\b{re.escape(clean_q_tit)}\b', clean_c_tit))
+        or (len(clean_c_tit) >= 3 and re.search(rf'\b{re.escape(clean_c_tit)}\b', clean_q_tit))
+    )
 
-    q_tit_tokens = [w for w in normalize_tokens(clean_q_tit) if len(w) >= 2]
+    q_tit_tokens = normalize_tokens(clean_q_tit, allow_single_char_fallback=True)
     matched_tit_tokens = sum(1 for t in q_tit_tokens if t in comb_tokens or re.search(rf'\b{re.escape(t)}\b', comb_text))
-    token_ok = (matched_tit_tokens == len(q_tit_tokens)) if len(q_tit_tokens) <= 2 else (matched_tit_tokens >= max(2, int(len(q_tit_tokens) * 0.7)))
+    token_ok = bool(q_tit_tokens) and (
+        (matched_tit_tokens == len(q_tit_tokens))
+        if len(q_tit_tokens) <= 2
+        else (matched_tit_tokens >= max(2, int(len(q_tit_tokens) * 0.7)))
+    )
 
     if sim < 0.65 and not is_sub and not token_ok:
         return -1
@@ -134,7 +149,7 @@ def score_candidate_match(
         raw_arts = [a.strip() for a in re.split(r'[,&]|\bfeat\b|\bft\b', q_art_l) if a.strip()]
         art_matched = False
         for a in raw_arts:
-            toks = [w for w in normalize_tokens(a) if w not in ("feat", "ft", "prod")]
+            toks = [w for w in normalize_tokens(a, allow_single_char_fallback=True) if w not in ("feat", "ft", "prod")]
             if not toks:
                 continue
             matched = sum(1 for t in toks if t in comb_tokens or re.search(rf'\b{re.escape(t)}\b', comb_text))

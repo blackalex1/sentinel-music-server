@@ -146,26 +146,32 @@ class DiscoveryBufferManager:
         if not candidates:
             return None
 
-        # Если задано настроение — ищем в буфере трек, соответствующий этому настроению
+        # Пакетная загрузка метаданных кандидатов из БД (без N+1 запросов)
+        cand_ids = [r.get("track_id") for r in candidates if r.get("track_id") is not None]
+        tracks_by_id = {
+            t.id: t
+            for t in db.query(Track).filter(Track.id.in_(cand_ids)).all()
+        } if cand_ids else {}
+
         chosen_rec = None
         chosen_track = None
         if mood and mood not in ("default", "all"):
             from recommendations.mood import classify_track_moods
             for cand_rec in candidates:
-                tid = cand_rec.get("track_id")
-                t = db.query(Track).filter(Track.id == tid).first()
+                t = tracks_by_id.get(cand_rec.get("track_id"))
+                if t and mood in classify_track_moods(t):
+                    chosen_rec = cand_rec
+                    chosen_track = t
+                    break
+            if not chosen_rec:
+                return None
+        else:
+            for cand_rec in candidates:
+                t = tracks_by_id.get(cand_rec.get("track_id"))
                 if t:
-                    track_moods = classify_track_moods(t)
-                    if mood in track_moods:
-                        chosen_rec = cand_rec
-                        chosen_track = t
-                        break
-
-        # Если трек под настроение в буфере не найден, берем первого готового кандидата
-        if not chosen_rec:
-            chosen_rec = candidates[0]
-            track_id = chosen_rec.get("track_id")
-            chosen_track = db.query(Track).filter(Track.id == track_id).first()
+                    chosen_rec = cand_rec
+                    chosen_track = t
+                    break
 
         if not chosen_track:
             return None
@@ -173,17 +179,18 @@ class DiscoveryBufferManager:
         track = chosen_track
 
         # Переводим статус в 'played' под блокировкой (reload чтобы не потерять параллельные правки)
+        from datetime import timezone
         with self._lock:
             fresh_records = self.load_history()
             chosen_key = chosen_rec.get("track_id")
             for rec in fresh_records:
                 if rec.get("track_id") == chosen_key and rec.get("status") == "buffered":
                     rec["status"] = "played"
-                    rec["played_in_stream_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    rec["played_in_stream_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
                     break
             self.save_history(fresh_records)
 
-        # Запускаем фоновую дозагрузку буфера, чтобы в нем всегда было 2-3 трека
+        # Запускаем фоновую дозагрузку буфера до TARGET_BUFFER_SIZE (по умолчанию 10 треков)
         if self._session_factory:
             self.trigger_background_refill()
 

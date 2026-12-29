@@ -1,0 +1,52 @@
+<div class="modal-overlay" id="devicesModal" data-ui="devicesModal.root" data-ui-kind="modal">
+  <div class="modal-card devices-modal-card">
+    <div class="devices-modal-header">
+      <div class="devices-modal-title-group">
+        <div class="devices-modal-icon-badge">
+          <span data-icon="cast" data-icon-size="20"></span>
+        </div>
+        <div>
+          <h3 class="modal-title" style="margin: 0; font-size: 1.25rem;">Sentinel Connect</h3>
+          <div class="modal-subtitle" style="margin: 0; font-size: 0.82rem;">Управление воспроизведением на устройствах</div>
+        </div>
+      </div>
+      <button type="button" class="btn-icon" id="btnCloseDevicesModal" data-ui="devicesModal.closeBtn" data-ui-kind="action" data-ui-variant="icon" title="Закрыть"><span data-icon="close" data-icon-size="18"></span></button>
+    </div>
+
+    <div class="devices-section-title">Текущее устройство</div>
+    <div class="device-card local-device-card active" id="localDeviceCard" data-ui="devicesModal.localCard" data-ui-kind="container">
+      <div class="device-card-left">
+        <div class="device-type-icon monitor-icon">
+          <span data-icon="monitor" data-icon-size="20"></span>
+        </div>
+        <div class="device-card-info">
+          <div class="device-card-name" id="localDeviceName" data-ui="devicesModal.localName" data-ui-kind="text">Этот компьютер</div>
+          <div class="device-card-desc" id="localDeviceStatus" data-ui="devicesModal.localStatus" data-ui-kind="text">Локальный вывод звука (в этом браузере / приложении)</div>
+        </div>
+      </div>
+      <div class="device-card-action">
+        <span class="device-active-badge" id="localDeviceActiveBadge" data-ui="devicesModal.localActiveBadge" data-ui-kind="state">Активно</span>
+        <button type="button" class="btn-secondary btn-sm" id="btnSelectLocalDevice" data-ui="devicesModal.selectLocalBtn" data-ui-kind="action" data-ui-variant="secondary" data-ui-size="sm" style="display: none;">Слушать здесь</button>
+      </div>
+    </div>
+
+    <div class="devices-section-title" style="display: flex; justify-content: space-between; align-items: center; margin-top: 18px;">
+      <span>Устройства в сети</span>
+      <button type="button" class="btn-text-action" id="btnRefreshDevicesList" data-ui="devicesModal.refreshBtn" data-ui-kind="action" data-ui-variant="secondary" data-ui-size="sm" title="Обновить список устройств">
+        <span data-icon="refresh" data-icon-size="13"></span> <span>Обновить</span>
+      </button>
+    </div>
+
+    <div class="devices-list" id="remoteDevicesList" data-ui="devicesModal.remoteList" data-ui-kind="list">
+      <div class="devices-empty-state">
+        <div class="spinner-small"></div>
+        <span>Поиск устройств в сети...</span>
+      </div>
+    </div>
+
+    <div class="devices-modal-footer-hint">
+      <span data-icon="wifi" data-icon-size="14"></span>
+      <span>Колонки и телефоны должны быть включены и подключены к вашему серверу Sentinel Music.</span>
+    </div>
+  </div>
+</div>

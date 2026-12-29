@@ -104,3 +104,30 @@ export function stripEmojis(str) {
     .replace(/[\u{1F300}-\u{1FAFF}]|[\u{2600}-\u{27BF}]|[\u{2300}-\u{23FF}]|[\u{2B50}-\u{2B55}]|[\u{200D}\u{2049}\u{203C}\u{2139}\u{2194}-\u{21AA}]/gu, '')
     .trim();
 }
+
+/**
+ * Гидратирует плейсхолдеры `[data-icon="..."]` внутри HTML-шаблонов тем в SVG-иконки Sentinel.
+ * Кастомные темы могут использовать собственные `<svg>` или шрифтовые иконки — элементы без `data-icon` не затрагиваются.
+ */
+export function hydrateIcons(root = document) {
+  if (!root || typeof root.querySelectorAll !== 'function') return 0;
+  let count = 0;
+  root.querySelectorAll('[data-icon]').forEach((node) => {
+    const name = node.getAttribute('data-icon');
+    if (!name) return;
+    const sizeAttr = node.getAttribute('data-icon-size');
+    const size = sizeAttr ? Number(sizeAttr) : undefined;
+    const className = node.getAttribute('data-icon-class') || '';
+    const extraParts = [];
+    if (node.id) extraParts.push(`id="${node.id}"`);
+    const dui = node.getAttribute('data-ui');
+    if (dui) extraParts.push(`data-ui="${dui}"`);
+    node.outerHTML = icon(name, {
+      size: Number.isFinite(size) ? size : undefined,
+      className,
+      extraAttrs: extraParts.join(' ')
+    });
+    count++;
+  });
+  return count;
+}

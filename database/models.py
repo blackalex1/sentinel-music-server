@@ -34,6 +34,7 @@ class Track(Base):
     valence = Column(Float, nullable=True)  # 0.0 - 1.0 (Мажорность / Позитивность)
     danceability = Column(Float, nullable=True)  # 0.0 - 1.0
     embedding_json = Column(Text, nullable=True)  # Спектральный вектор признаков
+    analysis_error = Column(String, nullable=True)  # Причина сбоя анализа (без фейковых заглушек)
 
     # Текст песни
     lyrics_synced = Column(Text, nullable=True)  # LRC формат
@@ -98,6 +99,7 @@ class Track(Base):
         self.valence = features["valence"]
         self.danceability = features["danceability"]
         self.embedding_json = embedding_json
+        self.analysis_error = None
 
     def apply_loudness(self, loudness_lufs: float, gain_db: float, peak_db: float) -> None:
         """Сохраняет измеренные параметры нормализации громкости EBU R128."""

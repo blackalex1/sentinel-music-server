@@ -9,6 +9,7 @@ import { state, onStateChange } from '../core/state.js';
 import { icon } from '../core/icons.js';
 import { escapeHtml, showToast } from './toast.js';
 import { showConfirm } from './dialogs/notifications.js';
+import { ui } from '../../facade/index.js';
 
 let duplicatesData = {
   total_groups: 0,
@@ -30,7 +31,7 @@ export function initDuplicatesUI() {
     }
   });
 
-  const btnRefresh = document.getElementById('btnRefreshDuplicates');
+  const btnRefresh = ui.el('duplicatesView.refreshBtn');
   if (btnRefresh) {
     btnRefresh.addEventListener('click', () => {
       btnRefresh.disabled = true;
@@ -40,18 +41,15 @@ export function initDuplicatesUI() {
     });
   }
 
-  const btnResolveAll = document.getElementById('btnResolveAllDuplicates');
-  if (btnResolveAll) {
-    btnResolveAll.addEventListener('click', handleResolveAllDuplicates);
-  }
+  ui.on('duplicatesView.resolveAllBtn', 'click', handleResolveAllDuplicates);
 
-  const searchInput = document.getElementById('duplicatesSearchInput');
-  const searchClear = document.getElementById('duplicatesSearchClear');
+  const searchInput = ui.el('duplicatesView.searchInput');
+  const searchClear = ui.el('duplicatesView.searchClear');
 
   if (searchInput) {
     searchInput.addEventListener('input', () => {
       const q = searchInput.value.trim();
-      if (searchClear) searchClear.style.display = q ? 'block' : 'none';
+      ui.setVisible('duplicatesView.searchClear', Boolean(q), { display: 'block' });
 
       clearTimeout(searchFilterTimer);
       searchFilterTimer = setTimeout(() => {
@@ -63,7 +61,7 @@ export function initDuplicatesUI() {
   if (searchClear && searchInput) {
     searchClear.addEventListener('click', () => {
       searchInput.value = '';
-      searchClear.style.display = 'none';
+      ui.hide('duplicatesView.searchClear');
       loadDuplicates('');
     });
   }
@@ -76,8 +74,59 @@ export function initDuplicatesUI() {
   onStateChange('currentTrack', () => updateDuplicatePlayIcons());
 }
 
+let duplicatesRequestId = 0;
+let duplicatesAbortController = null;
+
+function _formatDupCodecBadge(track) {
+  const fmt = (track?.audio_format || 'mp3').toLowerCase();
+  const fmtUpper = fmt.toUpperCase();
+  const isLossless = ['flac', 'wav', 'alac', 'aiff'].includes(fmt);
+  const br = Number(track?.bitrate);
+  const badgeClass = isLossless ? 'badge-flac' : 'badge-mp3';
+  const badgeText = isLossless
+    ? fmtUpper
+    : (Number.isFinite(br) && br > 0 ? `${fmtUpper} ${br} kbps` : fmtUpper);
+  return { badgeClass, badgeText, isLossless };
+}
+
+function _recomputeBestTrack(group) {
+  if (!group || !Array.isArray(group.tracks) || group.tracks.length === 0) return;
+  const scoreTrack = (t) => {
+    const fmt = (t.audio_format || '').toLowerCase();
+    const isLossless = ['flac', 'wav', 'alac', 'aiff'].includes(fmt) ? 1 : 0;
+    const br = Number(t.bitrate) || 0;
+    const sz = Number(t.file_size) || 0;
+    return [isLossless, br, sz];
+  };
+  let best = group.tracks[0];
+  let bestKey = scoreTrack(best);
+  for (let i = 1; i < group.tracks.length; i++) {
+    const cand = group.tracks[i];
+    const ck = scoreTrack(cand);
+    if (ck[0] > bestKey[0] || (ck[0] === bestKey[0] && (ck[1] > bestKey[1] || (ck[1] === bestKey[1] && ck[2] > bestKey[2])))) {
+      best = cand;
+      bestKey = ck;
+    }
+  }
+  group.best_track_id = best.id;
+  group.tracks.forEach((t) => {
+    t.is_best = (t.id === best.id);
+  });
+}
+
+function _notifyTrackDeleted(trackId) {
+  handleTrackDeleted(trackId);
+  window.dispatchEvent(new CustomEvent('track:deleted', { detail: { trackId } }));
+}
+
 export async function loadDuplicates(query = '') {
-  const container = document.getElementById('duplicatesList');
+  const reqId = ++duplicatesRequestId;
+  if (duplicatesAbortController) {
+    duplicatesAbortController.abort();
+  }
+  duplicatesAbortController = new AbortController();
+
+  const container = ui.el('duplicatesView.list');
   if (container) {
     container.innerHTML = `
       <div class="duplicates-loading">
@@ -88,12 +137,15 @@ export async function loadDuplicates(query = '') {
   }
 
   try {
-    const data = await fetchDuplicates(query);
+    const data = await fetchDuplicates(query, { signal: duplicatesAbortController.signal });
+    if (reqId !== duplicatesRequestId) return;
     duplicatesData = data || { total_groups: 0, total_extra_tracks: 0, potential_saved_bytes: 0, groups: [] };
 
     updateDuplicatesStatsUI(duplicatesData);
     renderDuplicatesGroups(duplicatesData.groups);
   } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    if (reqId !== duplicatesRequestId) return;
     console.error('[Duplicates] Ошибка загрузки дубликатов:', err);
     if (container) {
       container.innerHTML = `
@@ -111,25 +163,15 @@ export async function loadDuplicates(query = '') {
 window.loadDuplicates = loadDuplicates;
 
 function updateDuplicatesStatsUI(data) {
-  const statGroups = document.getElementById('statDupGroups');
-  const statExtra = document.getElementById('statDupExtra');
-  const statSize = document.getElementById('statDupSize');
-  const btnResolveAll = document.getElementById('btnResolveAllDuplicates');
-  const badge = document.getElementById('duplicatesCountBadge');
+  const btnResolveAll = ui.el('duplicatesView.resolveAllBtn');
+  const badge = ui.el('app.duplicatesCountBadge');
 
-  if (statGroups) statGroups.textContent = data.total_groups || 0;
-  if (statExtra) statExtra.textContent = data.total_extra_tracks || 0;
-  if (statSize) statSize.textContent = formatBytes(data.potential_saved_bytes || 0);
+  ui.setText('duplicatesView.statGroups', data.total_groups || 0);
+  ui.setText('duplicatesView.statExtra', data.total_extra_tracks || 0);
+  ui.setText('duplicatesView.statSize', formatBytes(data.potential_saved_bytes || 0));
 
   // Обновляем бейдж и динамическую видимость вкладки в боковом меню
-  const navItem = document.getElementById('navItemDuplicates');
-  if (navItem) {
-    if (data.total_extra_tracks > 0) {
-      navItem.style.display = 'flex';
-    } else {
-      navItem.style.display = 'none';
-    }
-  }
+  ui.setVisible('app.navDuplicatesBtn', data.total_extra_tracks > 0, { display: 'flex' });
 
   if (badge) {
     if (data.total_extra_tracks > 0) {
@@ -147,7 +189,7 @@ function updateDuplicatesStatsUI(data) {
 }
 
 function renderDuplicatesGroups(groups) {
-  const container = document.getElementById('duplicatesList');
+  const container = ui.el('duplicatesView.list');
   if (!container) return;
 
   groupsMap.clear();
@@ -203,9 +245,7 @@ function renderDuplicatesGroups(groups) {
       tracksMap.set(track.id, { track, group });
 
       const isBest = track.is_best;
-      const isFlac = track.audio_format === 'flac' || track.audio_format === 'wav';
-      const badgeClass = isFlac ? 'badge-flac' : 'badge-mp3';
-      const badgeText = isFlac ? 'FLAC' : `${track.bitrate || 320} kbps`;
+      const { badgeClass, badgeText } = _formatDupCodecBadge(track);
       const sizeText = formatBytes(track.file_size || 0);
       const durationText = formatDuration(track.duration);
       const isCurrentPlaying = state.currentTrack && state.currentTrack.id === track.id && state.isPlaying;
@@ -263,7 +303,7 @@ function renderDuplicatesGroups(groups) {
  * Работает непрерывно и не ломается при удалении элементов из DOM.
  */
 function attachDuplicatesDelegation() {
-  const container = document.getElementById('duplicatesList');
+  const container = ui.el('duplicatesView.list');
   if (!container || container.dataset.hasDelegation) return;
   container.dataset.hasDelegation = 'true';
 
@@ -315,19 +355,14 @@ function attachDuplicatesDelegation() {
       deleteBtn.disabled = true;
       try {
         await deleteDuplicatesBatch([trackId], true);
-        handleTrackDeleted(trackId);
+        _notifyTrackDeleted(trackId);
         showToast(`Файл удален: «${track.title}»`);
-
-        // Удаляем строку из DOM
-        const row = document.getElementById(`dupRow_${trackId}`);
-        if (row) row.remove();
 
         tracksMap.delete(trackId);
         group.tracks = group.tracks.filter(t => t.id !== trackId);
         group.count = group.tracks.length;
 
         if (group.tracks.length <= 1) {
-          // Если остался только 1 трек, группа дубликатов разрешена
           if (group.tracks.length === 1) {
             tracksMap.delete(group.tracks[0].id);
           }
@@ -335,9 +370,11 @@ function attachDuplicatesDelegation() {
           const card = document.getElementById(`dupGroup_${groupId}`);
           if (card) card.remove();
         } else {
-          // Пересчитываем лучший трек, если удален лучший
-          const best = group.tracks.find(t => t.is_best) || group.tracks[0];
-          group.best_track_id = best.id;
+          _recomputeBestTrack(group);
+          duplicatesData.groups = Array.from(groupsMap.values());
+          renderDuplicatesGroups(duplicatesData.groups);
+          refreshStatsAfterLocalDeletion();
+          return;
         }
 
         duplicatesData.groups = Array.from(groupsMap.values());
@@ -381,7 +418,7 @@ function attachDuplicatesDelegation() {
 
       try {
         await resolveDuplicateGroup(keepTrackId, deleteIds, true);
-        deleteIds.forEach(id => handleTrackDeleted(id));
+        deleteIds.forEach(id => _notifyTrackDeleted(id));
         showToast(`Группа разрешена: оставлена 1 версия, удалено ${deleteIds.length} копий`);
 
         // Очищаем из карт
@@ -415,10 +452,11 @@ function attachDuplicatesDelegation() {
       if (deleteIds.length === 0) return;
 
       const bestTrack = group.tracks.find(t => t.id === keepTrackId) || group.tracks[0];
+      const bestFmtLabel = _formatDupCodecBadge(bestTrack).badgeText;
       const ok = await showConfirm({
         title: 'Оставить наилучшую версию?',
         subtitle: `${group.artist} — ${group.title}`,
-        message: `Оставить версию наилучшего качества (${bestTrack.audio_format.toUpperCase()}, ${bestTrack.bitrate || 320} kbps) и удалить остальные копии (${deleteIds.length} шт.)?`,
+        message: `Оставить версию наилучшего качества (${bestFmtLabel}) и удалить остальные копии (${deleteIds.length} шт.)?`,
         details: 'Остальные копии трека будут удалены с диска сервера.',
         confirmText: `Удалить копии (${deleteIds.length})`,
         cancelText: 'Отмена',
@@ -432,7 +470,7 @@ function attachDuplicatesDelegation() {
 
       try {
         await resolveDuplicateGroup(keepTrackId, deleteIds, true);
-        deleteIds.forEach(id => handleTrackDeleted(id));
+        deleteIds.forEach(id => _notifyTrackDeleted(id));
         showToast(`Оставлена лучшая версия «${group.artist} - ${group.title}», удалено ${deleteIds.length} копий`);
 
         // Очищаем из карт
@@ -456,7 +494,7 @@ function attachDuplicatesDelegation() {
 }
 
 function updateDuplicatePlayIcons() {
-  const container = document.getElementById('duplicatesList');
+  const container = ui.el('duplicatesView.list');
   if (!container) return;
   const isPlaying = state.isPlaying;
   const currentId = state.currentTrack?.id;
@@ -494,7 +532,7 @@ function refreshStatsAfterLocalDeletion() {
   updateDuplicatesStatsUI(duplicatesData);
 
   if (remainingGroups.length === 0) {
-    const container = document.getElementById('duplicatesList');
+    const container = ui.el('duplicatesView.list');
     if (container) {
       container.innerHTML = `
         <div class="duplicates-empty-state">
@@ -525,7 +563,7 @@ async function handleResolveAllDuplicates() {
   });
   if (!ok) return;
 
-  const btnResolveAll = document.getElementById('btnResolveAllDuplicates');
+  const btnResolveAll = ui.el('duplicatesView.resolveAllBtn');
   if (btnResolveAll) {
     btnResolveAll.disabled = true;
     btnResolveAll.innerHTML = `${icon('loader', { size: 15, className: 'icon-spin' })} Очистка всей медиатеки...`;
@@ -545,7 +583,7 @@ async function handleResolveAllDuplicates() {
 
     if (allDeleteIds.length > 0) {
       const res = await deleteDuplicatesBatch(allDeleteIds, true);
-      allDeleteIds.forEach(id => handleTrackDeleted(id));
+      allDeleteIds.forEach(id => _notifyTrackDeleted(id));
       showToast(`Успешно очищено ${res.deleted_count || allDeleteIds.length} дубликатов! Освобождено ${formatBytes(res.freed_bytes)}.`);
     }
 

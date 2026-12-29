@@ -1,0 +1,13 @@
+{
+  "id": "minimal-blueprint",
+  "name": "Minimal Blueprint",
+  "badge": "Сетка",
+  "description": "Инженерная сетка, строгая геометрия и холодное sky-blue свечение",
+  "isDark": true,
+  "swatches": ["#090d16", "#0ea5e9", "#38bdf8"],
+  "mode": "overlay",
+  "replaceDefaultStyles": false,
+  "stylesheets": [
+    "themes/minimal-blueprint/css/theme.css"
+  ]
+}

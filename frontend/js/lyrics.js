@@ -8,21 +8,20 @@ import { state, updateState, onStateChange } from './core/state.js';
 import { buildCoverUrl } from './config.js';
 import { fetchLyrics, refreshLyrics } from './api.js';
 import { seekTime } from './player.js';
+import { escapeHtml } from './ui/toast.js';
+import { ui } from '../facade/index.js';
 
 let currentLyricsTrackId = null;
 let lyricsFetchInFlightTrackId = null;
 let lyricsAbortController = null;
 
 export function initLyrics() {
-  const closeBtn = document.getElementById('btnCloseLyrics');
-  if (closeBtn) {
-    closeBtn.addEventListener('click', () => {
-      toggleLyricsOverlay(false);
-    });
-  }
+  ui.on('lyrics.closeBtn', 'click', () => {
+    toggleLyricsOverlay(false);
+  });
 
   // Кнопка принудительного повторного поиска текста песни (сброс кэша и .lrc)
-  const refreshBtn = document.getElementById('btnRefreshLyrics');
+  const refreshBtn = ui.el('lyrics.refreshBtn');
   if (refreshBtn) {
     refreshBtn.addEventListener('click', async () => {
       const cur = state.currentTrack;
@@ -38,7 +37,7 @@ export function initLyrics() {
 
   // Закрытие всплывающего окна по Escape
   window.addEventListener('keydown', (e) => {
-    const overlay = document.getElementById('lyricsOverlay');
+    const overlay = ui.el('lyrics.overlay');
     if (e.key === 'Escape' && overlay && overlay.classList.contains('active')) {
       toggleLyricsOverlay(false);
     }
@@ -84,8 +83,8 @@ export function initLyrics() {
  * Открытие/закрытие всплывающего окна текстов песен.
  */
 export function toggleLyricsOverlay(forceState = null) {
-  const overlay = document.getElementById('lyricsOverlay');
-  const btnLyrics = document.getElementById('btnPlayerLyrics');
+  const overlay = ui.el('lyrics.overlay');
+  const btnLyrics = ui.el('player.lyricsBtn');
   if (!overlay) return;
 
   const isOpen = overlay.classList.contains('active');
@@ -106,7 +105,7 @@ export function toggleLyricsOverlay(forceState = null) {
       }
     }
 
-    const container = document.getElementById('lyricsContainer');
+    const container = ui.el('lyrics.container');
     // Если трек в самом начале или активная строка не определена — всегда открываем с самого начала (scrollTop = 0)
     if (!state.currentTime || state.currentTime <= 2 || state.activeLyricIndex <= 0) {
       if (container) {
@@ -134,13 +133,11 @@ export function toggleLyricsOverlay(forceState = null) {
 function updateLyricsOverlayTrackInfo(track) {
   if (!track) return;
 
-  const headerTitle = document.getElementById('lyricsHeaderTitle');
-  const headerArtist = document.getElementById('lyricsHeaderArtist');
-  const headerCover = document.getElementById('lyricsHeaderCover');
-  const backdropCover = document.getElementById('lyricsBackdropCover');
+  const headerCover = ui.el('lyrics.headerCover');
+  const backdropCover = ui.el('lyrics.backdropCover');
 
-  if (headerTitle) headerTitle.textContent = track.title || 'Трек не выбран';
-  if (headerArtist) headerArtist.textContent = track.artist || 'Sentinel Music';
+  ui.setText('lyrics.headerTitle', track.title || 'Трек не выбран');
+  ui.setText('lyrics.headerArtist', track.artist || 'Sentinel Music');
 
   const coverUrl = buildCoverUrl(track);
 
@@ -186,7 +183,7 @@ export async function loadTrackLyrics(trackId) {
   currentLyricsTrackId = trackId;
   lyricsFetchInFlightTrackId = trackId;
 
-  const container = document.getElementById('lyricsContainer');
+  const container = ui.el('lyrics.container');
   if (container) {
     container.innerHTML = '<div class="lyrics-empty-state">Загрузка текста...</div>';
     container.scrollTop = 0;
@@ -239,7 +236,7 @@ export async function refreshTrackLyrics(trackId) {
 
   currentLyricsTrackId = trackId;
 
-  const container = document.getElementById('lyricsContainer');
+  const container = ui.el('lyrics.container');
   if (container) {
     container.innerHTML = '<div class="lyrics-empty-state">Повторный поиск правильного текста...</div>';
     container.scrollTop = 0;
@@ -280,7 +277,7 @@ export async function refreshTrackLyrics(trackId) {
  * Отрисовка синхронизированных караоке-строк.
  */
 function renderSyncedLyrics(lines) {
-  const container = document.getElementById('lyricsContainer');
+  const container = ui.el('lyrics.container');
   if (!container) return;
 
   container.innerHTML = '';
@@ -309,7 +306,7 @@ function renderSyncedLyrics(lines) {
  * Отрисовка несинхронизированного простого текста.
  */
 function renderRawLyrics(rawText) {
-  const container = document.getElementById('lyricsContainer');
+  const container = ui.el('lyrics.container');
   if (!container) return;
 
   container.innerHTML = `
@@ -321,7 +318,7 @@ function renderRawLyrics(rawText) {
 }
 
 function renderLyricsEmpty(msg) {
-  const container = document.getElementById('lyricsContainer');
+  const container = ui.el('lyrics.container');
   if (!container) return;
   container.innerHTML = `<div class="lyrics-empty-state">${escapeHtml(msg)}</div>`;
   container.scrollTop = 0;
@@ -348,11 +345,11 @@ function syncLyricsWithTime(currentTime) {
 
   updateState('activeLyricIndex', activeIdx);
 
-  const container = document.getElementById('lyricsContainer');
+  const container = ui.el('lyrics.container');
 
   // Если трек в самом начале (до первой строчки текста), сбрасываем активные классы и держим вверху
   if (activeIdx < 0) {
-    document.querySelectorAll('.lyric-line-item').forEach((el) => {
+    container?.querySelectorAll('.lyric-line-item').forEach((el) => {
       el.classList.remove('active', 'passed');
     });
     if (container && currentTime <= 1.5) {
@@ -362,7 +359,7 @@ function syncLyricsWithTime(currentTime) {
   }
 
   // Обновляем визуальные классы строк
-  document.querySelectorAll('.lyric-line-item').forEach((el, idx) => {
+  container?.querySelectorAll('.lyric-line-item').forEach((el, idx) => {
     if (idx === activeIdx) {
       el.classList.add('active');
       el.classList.remove('passed');
@@ -379,10 +376,4 @@ function syncLyricsWithTime(currentTime) {
       el.classList.remove('active', 'passed');
     }
   });
-}
-
-function escapeHtml(text) {
-  if (!text) return '';
-  const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
-  return String(text).replace(/[&<>"']/g, m => map[m]);
 }

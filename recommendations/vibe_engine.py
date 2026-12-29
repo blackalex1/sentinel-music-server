@@ -126,19 +126,26 @@ class VibeEngine:
         # 2. Выборка из локальной фонотеки (изолированно по user_id при наличии)
         recent_ids = set(recent_track_ids or [])
 
-        # Исключаем дизлайкнутые треки навсегда через подзапрос в БД (только реакции текущего пользователя)
-        disliked_subquery = self.db.query(UserReaction.track_id).filter(UserReaction.is_disliked == True)
+        # Исключаем дизлайкнутые треки навсегда с корректной изоляцией по user_id
         if self.user_id is not None:
-            disliked_subquery = disliked_subquery.filter(UserReaction.user_id == self.user_id)
+            disliked_subquery = self.db.query(UserReaction.track_id).filter(
+                UserReaction.is_disliked == True,
+                or_(UserReaction.user_id == self.user_id, UserReaction.user_id.is_(None)),
+            )
+        else:
+            disliked_subquery = self.db.query(UserReaction.track_id).filter(
+                UserReaction.is_disliked == True,
+                UserReaction.user_id.is_(None),
+            )
         query = self.db.query(Track).filter(Track.is_discovery == False).filter(~Track.id.in_(disliked_subquery))
         if recent_ids:
             query = query.filter(~Track.id.in_(recent_ids))
         if current_track_id:
             query = query.filter(Track.id != current_track_id)
 
-        # Запрет повторения одного артиста более 2 раз подряд
-        if consecutive_artist and consecutive_count >= 2:
-            query = query.filter(Track.artist != consecutive_artist)
+        blocked_artist = consecutive_artist if (consecutive_artist and consecutive_count >= 2) else None
+        if blocked_artist:
+            query = query.filter(Track.artist != blocked_artist)
 
         # 3. Фильтрация по настроению (Mood Filter)
         active_mood = mood or "default"
@@ -168,10 +175,7 @@ class VibeEngine:
         )
 
         # 5. Двухэтапная генерация кандидатов (Nearest Neighbors HNSW + Serendipity Random)
-        disliked_q = self.db.query(UserReaction.track_id).filter(UserReaction.is_disliked == True)
-        if self.user_id is not None:
-            disliked_q = disliked_q.filter(UserReaction.user_id == self.user_id)
-        disliked_ids = {r[0] for r in disliked_q.all()}
+        disliked_ids = {r[0] for r in disliked_subquery.all()}
         all_excluded = recent_ids | disliked_ids
         if current_track_id:
             all_excluded.add(current_track_id)
@@ -185,20 +189,32 @@ class VibeEngine:
         )
         random_candidates = mood_filtered_query.order_by(func.random()).limit(50).all()
 
-        candidate_map = {c.id: c for c in nearest_candidates if c.id not in disliked_ids}
+        candidate_map = {
+            c.id: c
+            for c in nearest_candidates
+            if c.id not in disliked_ids and (not blocked_artist or c.artist != blocked_artist)
+        }
         for r_cand in random_candidates:
-            if r_cand.id not in candidate_map and r_cand.id not in disliked_ids:
+            if r_cand.id not in candidate_map and r_cand.id not in disliked_ids and (not blocked_artist or r_cand.artist != blocked_artist):
                 candidate_map[r_cand.id] = r_cand
         candidates = list(candidate_map.values())
 
         # Если в выбранном настроении кандидаты закончились из-за кулдауна сессии,
-        # сбрасываем recent_ids, но СТРОГО сохраняем целевой фильтр настроения!
+        # сбрасываем recent_ids, но СТРОГО сохраняем целевой фильтр настроения и блокировку артиста!
         if not candidates:
             fb_query = self.db.query(Track).filter(Track.is_discovery == False).filter(~Track.id.in_(disliked_subquery))
             if current_track_id:
                 fb_query = fb_query.filter(Track.id != current_track_id)
+            if blocked_artist:
+                fb_query = fb_query.filter(Track.artist != blocked_artist)
             mood_fb_query = apply_mood_filter(fb_query, active_mood)
             candidates = mood_fb_query.order_by(func.random()).limit(100).all()
+
+            if not candidates and blocked_artist:
+                fb_no_art_block = self.db.query(Track).filter(Track.is_discovery == False).filter(~Track.id.in_(disliked_subquery))
+                if current_track_id:
+                    fb_no_art_block = fb_no_art_block.filter(Track.id != current_track_id)
+                candidates = apply_mood_filter(fb_no_art_block, active_mood).order_by(func.random()).limit(100).all()
 
             if not candidates:
                 cand_discovery = discovery_engine.get_discovery_candidate(
@@ -214,11 +230,12 @@ class VibeEngine:
                 if not candidates:
                     return None
 
-        # Данные персонализации: лайки треков, любимые артисты и история (изолированно по user_id)
+        # Данные персонализации: разделяем явные лайки пользователя и фоновый авто-лайк библиотеки
         candidate_ids = {c.id for c in candidates}
         candidate_artists = {c.artist for c in candidates if c.artist}
 
-        liked_track_ids = set()
+        explicit_liked_ids = set()
+        implicit_liked_ids = set()
         if candidate_ids:
             liked_q = (
                 self.db.query(UserReaction.track_id, UserReaction.user_id, UserReaction.is_liked, UserReaction.is_disliked)
@@ -226,6 +243,8 @@ class VibeEngine:
             )
             if self.user_id is not None:
                 liked_q = liked_q.filter(or_(UserReaction.user_id == self.user_id, UserReaction.user_id.is_(None)))
+            else:
+                liked_q = liked_q.filter(UserReaction.user_id.is_(None))
             u_rx = {}
             l_rx = {}
             for tid, r_uid, is_l, is_d in liked_q.all():
@@ -233,8 +252,11 @@ class VibeEngine:
                     u_rx[tid] = (bool(is_l), bool(is_d))
                 elif self.user_id is None or r_uid is None:
                     l_rx[tid] = (bool(is_l), bool(is_d))
-            merged_rx = {**l_rx, **u_rx}
-            liked_track_ids = {tid for tid, (is_l, is_d) in merged_rx.items() if is_l and not is_d}
+            explicit_liked_ids = {tid for tid, (is_l, is_d) in u_rx.items() if is_l and not is_d}
+            implicit_liked_ids = {
+                tid for tid, (is_l, is_d) in l_rx.items()
+                if tid not in u_rx and is_l and not is_d
+            }
 
         liked_artists = set()
         if candidate_artists:
@@ -248,6 +270,8 @@ class VibeEngine:
                     or_(UserReaction.user_id == self.user_id, UserReaction.user_id.is_(None)),
                     ~Track.id.in_(disliked_subquery),
                 )
+            else:
+                liked_art_q = liked_art_q.filter(UserReaction.user_id.is_(None))
             liked_artists = {row[0] for row in liked_art_q.distinct().all()}
 
         play_counts: Dict[int, int] = {}
@@ -290,16 +314,20 @@ class VibeEngine:
             elif current_track and cand.artist == current_track.artist:
                 score += 1.2
 
-            # 2. Плавность перехода темпа (DJ Flow: не более 20-30 BPM разницы)
+            # 2. Плавность перехода темпа с октавной совместимостью (half/double-time 70 <-> 140 BPM)
             if current_track and current_track.bpm and cand.bpm:
-                bpm_diff = abs(current_track.bpm - cand.bpm)
+                b1 = float(current_track.bpm)
+                b2 = float(cand.bpm)
+                bpm_diff = min(abs(b1 - b2), abs(b1 - 2.0 * b2), abs(2.0 * b1 - b2))
                 score -= min(1.0, bpm_diff / 50.0)
 
-            # 4. Персонализация: Буст любимых треков и артистов
-            if cand.id in liked_track_ids:
-                score += 5.5  # Максимальный приоритет конкретным лайкнутым трекам
+            # 4. Персонализация: явные пользовательские ❤️ выше фоновых авто-лайков фонотеки
+            if cand.id in explicit_liked_ids:
+                score += 5.5
+            elif cand.id in implicit_liked_ids:
+                score += (5.5 if self.user_id is None else 1.0)
             elif cand.artist in liked_artists:
-                score += 1.0  # Умеренный приоритет другим трекам любимого артиста
+                score += 0.8
 
             # 4. Персонализация: Буст за историю прослушиваний
             pc = play_counts.get(cand.id, 0)
@@ -349,17 +377,17 @@ class VibeEngine:
                     if cand.bpm is not None and cand.bpm <= 115.0:
                         score += 0.5
 
-            # 7. Контролируемая энтропия (температура), чтобы избежать зацикливания
-            noise = random.uniform(0.85, 1.15)
-            final_score = max(0.05, score * noise)
-            scored_candidates.append((final_score, cand))
+            # 7. Контролируемая аддитивная энтропия без сохранения отрицательных кандидатов наравне с лучшими
+            noise = random.uniform(-0.25, 0.25)
+            scored_candidates.append((score + noise, cand))
 
-        # Взвешенный вероятностный выбор среди топ-кандидатов с учетом персонализации
         if not scored_candidates:
             return candidates[0]
 
-        scored_candidates.sort(key=lambda x: x[0], reverse=True)
-        top_candidates = scored_candidates[:min(5, len(scored_candidates))]
-        weights = [max(0.01, score) for score, _ in top_candidates]
+        positive_candidates = [item for item in scored_candidates if item[0] > 0.0]
+        pool_candidates = positive_candidates if positive_candidates else scored_candidates
+        pool_candidates.sort(key=lambda x: x[0], reverse=True)
+        top_candidates = pool_candidates[:min(5, len(pool_candidates))]
+        weights = [max(0.05, score) for score, _ in top_candidates]
         chosen = random.choices([c for _, c in top_candidates], weights=weights, k=1)[0]
         return chosen

@@ -1,0 +1,26 @@
+<div class="modal-overlay" id="trackVersionsModal" data-ui="trackVersionsModal.root" data-ui-kind="modal">
+  <div class="modal-card modal-card-wide">
+    <h3 class="modal-title">Версии трека</h3>
+    <div class="modal-subtitle">Выберите подходящую версию (оригинал, без цензуры, slowed, remix и др.)</div>
+
+    <div class="version-current-info" id="versionCurrentInfo" data-ui="trackVersionsModal.currentInfo" data-ui-kind="container">
+      <div class="version-current-text" id="versionCurrentText" data-ui="trackVersionsModal.currentText" data-ui-kind="text">
+        Текущий трек: <strong>—</strong>
+      </div>
+    </div>
+
+    <div class="version-filter-chips" id="versionFilterChips" data-ui="trackVersionsModal.filterChips" data-ui-kind="container">
+      <button class="version-filter-chip active" data-filter="all" data-ui="trackVersionsModal.filterChipItems" data-ui-kind="collection">Все</button>
+      <button class="version-filter-chip" data-filter="flac" data-ui="trackVersionsModal.filterChipItems" data-ui-kind="collection">FLAC Lossless</button>
+      <button class="version-filter-chip" data-filter="explicit" data-ui="trackVersionsModal.filterChipItems" data-ui-kind="collection">18+ Explicit</button>
+      <button class="version-filter-chip" data-filter="remix" data-ui="trackVersionsModal.filterChipItems" data-ui-kind="collection">Remix / Edit</button>
+      <span id="dynamicSourceFilterChips" data-ui="trackVersionsModal.dynamicSourceChips" data-ui-kind="container" style="display: contents;"></span>
+    </div>
+
+    <div class="candidates-scroll-area" id="candidatesList" data-ui="trackVersionsModal.candidatesList" data-ui-kind="list"></div>
+
+    <div class="modal-actions">
+      <button type="button" class="btn-secondary" id="btnCloseTrackVersionsModal" data-ui="trackVersionsModal.closeBtn" data-ui-kind="action" data-ui-variant="secondary">Закрыть</button>
+    </div>
+  </div>
+</div>

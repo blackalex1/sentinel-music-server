@@ -160,16 +160,19 @@ class BufferCleaner:
         находящихся в основной папке фонотеки (вне временного discovery_buffer).
         Оптимизировано: устраняет N+1 одиночных запросов через set-based outerjoin.
         """
-        # 1. Находим треки без записей в UserReaction
-        unreacted_track_ids = [
-            row[0] for row in (
-                db.query(Track.id)
-                .outerjoin(UserReaction, UserReaction.track_id == Track.id)
-                .filter(Track.is_discovery == False)
-                .filter(UserReaction.id.is_(None))
-                .all()
-            )
-        ]
+        # 1. Находим треки основной фонотеки (исключая discovery_buffer) без записей в UserReaction
+        buf_marker = (buffer_subdir or "").strip("/\\").lower()
+        q_unreacted = (
+            db.query(Track.id)
+            .outerjoin(UserReaction, UserReaction.track_id == Track.id)
+            .filter(Track.is_discovery == False)
+            .filter(UserReaction.id.is_(None))
+        )
+        if buf_marker:
+            from sqlalchemy import func
+            q_unreacted = q_unreacted.filter(~func.lower(Track.file_path).contains(buf_marker))
+
+        unreacted_track_ids = [row[0] for row in q_unreacted.all()]
 
         count = 0
         if unreacted_track_ids:

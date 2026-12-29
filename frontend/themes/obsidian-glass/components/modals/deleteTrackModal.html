@@ -1,0 +1,32 @@
+<div class="modal-overlay" id="deleteTrackModal" data-ui="deleteTrackModal.root" data-ui-kind="modal">
+  <div class="modal-card">
+    <h3 class="modal-title" style="color: var(--accent-rose); display: flex; align-items: center; gap: 8px;">
+      <span data-icon="trash" data-icon-size="20" data-icon-class="icon-danger"></span>
+      <span>Удалить трек</span>
+    </h3>
+    <div class="modal-subtitle">Вы уверены, что хотите удалить этот трек из фонотеки?</div>
+
+    <div id="deleteTrackPreview" data-ui="deleteTrackModal.preview" data-ui-kind="container" style="display: flex; align-items: center; gap: 14px; background: var(--bg-well); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 12px; margin-bottom: 18px;">
+      <img id="deleteTrackCover" data-ui="deleteTrackModal.cover" data-ui-kind="media" src="" alt="" style="width: 48px; height: 48px; border-radius: var(--radius-sm); object-fit: cover; background: var(--bg-subtle); border: 1px solid var(--border-subtle);" />
+      <div style="overflow: hidden; flex: 1;">
+        <div id="deleteTrackTitle" data-ui="deleteTrackModal.title" data-ui-kind="text" style="font-weight: 700; font-size: 0.94rem; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">—</div>
+        <div id="deleteTrackArtist" data-ui="deleteTrackModal.artist" data-ui-kind="text" style="font-size: 0.80rem; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">—</div>
+      </div>
+    </div>
+
+    <div style="margin-bottom: 24px;">
+      <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; font-size: 0.88rem; color: var(--text-primary);">
+        <input type="checkbox" id="deleteTrackFileCheckbox" data-ui="deleteTrackModal.deleteFileCheckbox" data-ui-kind="field" data-ui-control="checkbox" checked style="width: 16px; height: 16px; accent-color: var(--accent-rose); cursor: pointer;" />
+        <span>Удалить аудиофайл с диска сервера</span>
+      </label>
+      <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px; margin-left: 26px;">
+        При снятой галочке трек удалится только из базы данных фонотеки.
+      </div>
+    </div>
+
+    <div class="modal-actions">
+      <button type="button" class="btn-secondary" id="btnCancelDeleteTrack" data-ui="deleteTrackModal.cancelBtn" data-ui-kind="action" data-ui-variant="secondary">Отмена</button>
+      <button type="button" class="btn-danger" id="btnConfirmDeleteTrack" data-ui="deleteTrackModal.confirmBtn" data-ui-kind="action" data-ui-variant="danger">Удалить</button>
+    </div>
+  </div>
+</div>

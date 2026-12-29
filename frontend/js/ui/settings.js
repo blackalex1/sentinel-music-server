@@ -13,10 +13,10 @@ import { getServerHost, setServerHost } from '../config.js';
 import { showToast, escapeHtml } from './toast.js';
 import { showConfirm } from './dialogs/notifications.js';
 import { icon } from '../core/icons.js';
-import { SENTINEL_THEMES, getActiveThemeId, applyTheme } from '../core/themes.js';
+import { getThemesCatalog, refreshThemesCatalog, getActiveThemeId, applyTheme } from '../core/themes.js';
 import { updateUserInfoUI } from './playerControls.js';
 import { openQrModal } from './dialogs/modals.js';
-import { switchView } from './navigation.js';
+import { ui } from '../../facade/index.js';
 
 export function initSettingsView() {
   setupAppearanceSection();
@@ -26,8 +26,9 @@ export function initSettingsView() {
   setupSslSection();
   setupAppUpdateSection();
 
-  // При открытии экрана настроек обновляем видимость и данные
-  window.addEventListener('settings:opened', () => {
+  // При открытии экрана настроек обновляем видимость, каталог тем и данные
+  window.addEventListener('settings:opened', async () => {
+    await refreshThemesCatalog().catch(() => {});
     renderAppearanceThemes();
     refreshSettingsScreen();
     checkAppUpdate(true);
@@ -36,28 +37,62 @@ export function initSettingsView() {
 
 function setupAppearanceSection() {
   renderAppearanceThemes();
+  ui.delegate('settingsView.themeGrid', '[data-action="select-theme"]', 'click', async (_e, target) => {
+    const themeId = target.getAttribute('data-theme-id');
+    if (!themeId || getActiveThemeId() === themeId) return;
+    await applyTheme(themeId);
+    const meta = getThemesCatalog().find((t) => t.id === themeId);
+    showToast(`Тема «${meta ? meta.name : themeId}» применена`, 'palette');
+  });
+
   window.addEventListener('theme:changed', () => {
     renderAppearanceThemes();
   });
 }
 
 function renderAppearanceThemes() {
-  const grid = document.getElementById('settingsThemeGrid');
-  const modeBadge = document.getElementById('themeModeBadge');
+  const grid = ui.el('settingsView.themeGrid');
   if (!grid) return;
 
   const activeId = getActiveThemeId();
-  grid.innerHTML = '';
+  const themes = getThemesCatalog();
 
-  SENTINEL_THEMES.forEach((theme) => {
+  ui.renderList('settingsView.themeGrid', themes, (theme, _idx, tplClone) => {
     const isActive = theme.id === activeId;
-    if (isActive && modeBadge) {
-      modeBadge.textContent = theme.isDark ? 'DARK' : 'LIGHT';
+    if (isActive) {
+      ui.setText('settingsView.themeModeBadge', theme.isDark ? 'DARK' : 'LIGHT');
+    }
+
+    const swatchesHtml = (theme.swatches || [])
+      .map((hex) => `<span class="theme-swatch-dot" style="background: ${escapeHtml(hex)};"></span>`)
+      .join('');
+
+    if (tplClone) {
+      ui.fillTemplate(tplClone, {
+        html: { swatches: swatchesHtml },
+        text: {
+          pill: isActive ? 'Активна' : (theme.badge || 'Тема'),
+          name: theme.name,
+          id: theme.id,
+          description: theme.description || '—'
+        },
+        states: {
+          'select-theme': isActive ? 'active' : 'inactive'
+        },
+        attrs: {
+          'select-theme': {
+            'data-theme-id': theme.id,
+            'aria-checked': String(isActive)
+          }
+        }
+      });
+      return tplClone;
     }
 
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'theme-option-card';
+    btn.dataset.action = 'select-theme';
     btn.dataset.themeId = theme.id;
     btn.dataset.state = isActive ? 'active' : 'inactive';
     btn.setAttribute('role', 'radio');
@@ -68,17 +103,11 @@ function renderAppearanceThemes() {
 
     const swatches = document.createElement('div');
     swatches.className = 'theme-option-swatches';
-    theme.swatches.forEach((hex) => {
-      const dot = document.createElement('span');
-      dot.className = 'theme-swatch-dot';
-      dot.style.background = hex;
-      swatches.appendChild(dot);
-    });
+    swatches.innerHTML = swatchesHtml;
 
     const pill = document.createElement('span');
     pill.className = 'theme-option-pill';
-    pill.textContent = isActive ? 'Активна' : theme.badge;
-
+    pill.textContent = isActive ? 'Активна' : (theme.badge || 'Тема');
     head.append(swatches, pill);
 
     const titleRow = document.createElement('div');
@@ -91,62 +120,37 @@ function renderAppearanceThemes() {
     const idEl = document.createElement('span');
     idEl.className = 'theme-option-id';
     idEl.textContent = theme.id;
-
     titleRow.append(nameEl, idEl);
 
     const descEl = document.createElement('div');
     descEl.className = 'theme-option-desc';
-    descEl.textContent = theme.description;
+    descEl.textContent = theme.description || '—';
 
     btn.append(head, titleRow, descEl);
-
-    btn.addEventListener('click', () => {
-      if (getActiveThemeId() === theme.id) return;
-      applyTheme(theme.id);
-      showToast(`Тема «${theme.name}» применена`, 'palette');
-    });
-
-    grid.appendChild(btn);
-  });
+    return btn;
+  }, { templateKey: 'settingsView.themeCardTemplate' });
 }
 
 export function refreshSettingsScreen() {
-  const hostInput = document.getElementById('screenServerHostInput');
-  if (hostInput) {
-    hostInput.value = getServerHost();
-  }
+  ui.setValue('settingsView.serverHostInput', getServerHost());
 
   const isAdmin = state.currentUser && state.currentUser.is_admin;
-  const adminUsersCard = document.getElementById('screenAdminUsersCard');
-  const sslCard = document.getElementById('screenSslCard');
+  ui.setVisible('settingsView.adminUsersCard', isAdmin, { display: 'block' });
+  if (isAdmin) loadAdminUsersList();
 
-  if (adminUsersCard) {
-    adminUsersCard.style.display = isAdmin ? 'block' : 'none';
-    if (isAdmin) loadAdminUsersList();
-  }
-
-  if (sslCard) {
-    sslCard.style.display = isAdmin ? 'block' : 'none';
-    if (isAdmin) loadSslStatus();
-  }
+  ui.setVisible('settingsView.sslCard', isAdmin, { display: 'block' });
+  if (isAdmin) loadSslStatus();
 }
 
 /**
  * 1. Форма обновления профиля
  */
 function setupProfileForm() {
-  const form = document.getElementById('screenProfileForm');
-  if (!form) return;
-
-  form.addEventListener('submit', async (e) => {
+  ui.on('settingsView.profileForm', 'submit', async (e) => {
     e.preventDefault();
-    const curPwdInput = document.getElementById('screenCurrentPassword');
-    const newUnameInput = document.getElementById('screenNewUsername');
-    const newPwdInput = document.getElementById('screenNewPassword');
-
-    const current_password = curPwdInput ? curPwdInput.value.trim() : '';
-    const new_username = newUnameInput ? newUnameInput.value.trim() : '';
-    const new_password = newPwdInput ? newPwdInput.value.trim() : '';
+    const current_password = String(ui.getValue('settingsView.currentPasswordInput') || '').trim();
+    const new_username = String(ui.getValue('settingsView.newUsernameInput') || '').trim();
+    const new_password = String(ui.getValue('settingsView.newPasswordInput') || '').trim();
 
     if (!current_password) {
       showToast('Введите текущий пароль для подтверждения', 'alert');
@@ -171,9 +175,9 @@ function setupProfileForm() {
       if (res.ok) {
         const data = await res.json();
         showToast('Профиль успешно обновлен!', 'checkCircle');
-        if (curPwdInput) curPwdInput.value = '';
-        if (newUnameInput) newUnameInput.value = '';
-        if (newPwdInput) newPwdInput.value = '';
+        ui.setValue('settingsView.currentPasswordInput', '');
+        ui.setValue('settingsView.newUsernameInput', '');
+        ui.setValue('settingsView.newPasswordInput', '');
 
         if (data.user) {
           updateState('currentUser', data.user);
@@ -193,31 +197,23 @@ function setupProfileForm() {
  * 2. Настройки хоста и QR-код
  */
 function setupServerHostForm() {
-  const form = document.getElementById('screenServerHostForm');
-  const btnQr = document.getElementById('btnScreenOpenQr');
+  ui.on('settingsView.serverHostForm', 'submit', (e) => {
+    e.preventDefault();
+    const host = String(ui.getValue('settingsView.serverHostInput') || '').trim();
+    if (!host) return;
 
-  if (form) {
-    form.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const hostInput = document.getElementById('screenServerHostInput');
-      const host = hostInput ? hostInput.value.trim() : '';
-      if (!host) return;
+    setServerHost(host);
+    showToast('Адрес сервера сохранен, переподключение...');
+    setTimeout(() => location.reload(), 500);
+  });
 
-      setServerHost(host);
-      showToast('Адрес сервера сохранен, переподключение...');
-      setTimeout(() => location.reload(), 500);
-    });
-  }
-
-  if (btnQr) {
-    btnQr.addEventListener('click', () => {
-      openQrModal();
-    });
-  }
+  ui.on('settingsView.openQrBtn', 'click', () => {
+    openQrModal();
+  });
 
   // Динамический рендеринг расширений плагинов в карточке настроек (включая повторный после loadFrontendPlugins)
   const renderSettingsExtensions = () => {
-    const extContainer = document.getElementById('settingsPluginExtensions');
+    const extContainer = ui.el('settingsView.pluginExtensions');
     if (extContainer && window.Sentinel && window.Sentinel.ui) {
       extContainer.innerHTML = '';
       window.Sentinel.ui.renderExtensionPoints('settings:view', extContainer);
@@ -231,67 +227,55 @@ function setupServerHostForm() {
  * 3. Управление пользователями
  */
 function setupAdminUsersSection() {
-  const btnToggle = document.getElementById('btnScreenToggleAddUser');
-  const btnCancel = document.getElementById('btnScreenCancelAddUser');
-  const form = document.getElementById('screenAdminCreateUserForm');
+  const form = ui.el('settingsView.createUserForm');
 
-  if (btnToggle && form) {
-    btnToggle.addEventListener('click', () => {
-      const isVisible = form.style.display !== 'none';
-      form.style.display = isVisible ? 'none' : 'block';
-      if (!isVisible) {
-        const input = document.getElementById('screenNewUserLogin');
-        if (input) input.focus();
+  ui.on('settingsView.toggleAddUserBtn', 'click', () => {
+    if (!form) return;
+    const isVisible = form.style.display !== 'none';
+    form.style.display = isVisible ? 'none' : 'block';
+    if (!isVisible) {
+      ui.el('settingsView.newUserLoginInput')?.focus();
+    }
+  });
+
+  ui.on('settingsView.cancelAddUserBtn', 'click', () => {
+    ui.hide('settingsView.createUserForm');
+  });
+
+  ui.on('settingsView.createUserForm', 'submit', async (e) => {
+    e.preventDefault();
+    const username = String(ui.getValue('settingsView.newUserLoginInput') || '').trim();
+    const password = String(ui.getValue('settingsView.newUserPasswordInput') || '').trim();
+    const is_admin = Boolean(ui.getValue('settingsView.newUserIsAdminCheckbox'));
+
+    if (!username || !password) return;
+
+    try {
+      const res = await apiFetch('/api/auth/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password, is_admin })
+      });
+
+      if (res.ok) {
+        showToast(`Пользователь «${username}» успешно создан!`, 'checkCircle');
+        ui.setValue('settingsView.newUserLoginInput', '');
+        ui.setValue('settingsView.newUserPasswordInput', '');
+        ui.setValue('settingsView.newUserIsAdminCheckbox', false);
+        ui.hide('settingsView.createUserForm');
+        loadAdminUsersList();
+      } else {
+        const err = await res.json();
+        showToast(err.detail || 'Не удалось создать пользователя', 'alert');
       }
-    });
-  }
-
-  if (btnCancel && form) {
-    btnCancel.addEventListener('click', () => {
-      form.style.display = 'none';
-    });
-  }
-
-  if (form) {
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const uInput = document.getElementById('screenNewUserLogin');
-      const pInput = document.getElementById('screenNewUserPassword');
-      const adminCheck = document.getElementById('screenNewUserIsAdmin');
-
-      const username = uInput ? uInput.value.trim() : '';
-      const password = pInput ? pInput.value.trim() : '';
-      const is_admin = adminCheck ? adminCheck.checked : false;
-
-      if (!username || !password) return;
-
-      try {
-        const res = await apiFetch('/api/auth/users', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password, is_admin })
-        });
-
-        if (res.ok) {
-          showToast(`Пользователь «${username}» успешно создан!`, 'checkCircle');
-          if (uInput) uInput.value = '';
-          if (pInput) pInput.value = '';
-          if (adminCheck) adminCheck.checked = false;
-          form.style.display = 'none';
-          loadAdminUsersList();
-        } else {
-          const err = await res.json();
-          showToast(err.detail || 'Не удалось создать пользователя', 'alert');
-        }
-      } catch (err) {
-        showToast('Ошибка при связи с сервером', 'alert');
-      }
-    });
-  }
+    } catch (err) {
+      showToast('Ошибка при связи с сервером', 'alert');
+    }
+  });
 }
 
 async function loadAdminUsersList() {
-  const listEl = document.getElementById('screenAdminUsersList');
+  const listEl = ui.el('settingsView.usersList');
   if (!listEl) return;
 
   try {
@@ -366,19 +350,12 @@ async function loadAdminUsersList() {
  * 4. Управление и выпуск SSL-сертификатов
  */
 function setupSslSection() {
-  const form = document.getElementById('screenSslForm');
-  if (!form) return;
-
-  form.addEventListener('submit', async (e) => {
+  ui.on('settingsView.sslForm', 'submit', async (e) => {
     e.preventDefault();
-    const domainInput = document.getElementById('screenSslDomain');
-    const emailInput = document.getElementById('screenSslEmail');
-    const selfSignedCheck = document.getElementById('screenSslSelfSigned');
-    const submitBtn = document.getElementById('btnSubmitSsl');
-
-    const domain = domainInput ? domainInput.value.trim() : '';
-    const email = emailInput ? emailInput.value.trim() : '';
-    const is_self_signed = selfSignedCheck ? selfSignedCheck.checked : false;
+    const submitBtn = ui.el('settingsView.sslSubmitBtn');
+    const domain = String(ui.getValue('settingsView.sslDomainInput') || '').trim();
+    const email = String(ui.getValue('settingsView.sslEmailInput') || '').trim();
+    const is_self_signed = Boolean(ui.getValue('settingsView.sslSelfSignedCheckbox'));
 
     if (!domain) {
       showToast('Укажите доменное имя', 'alert');
@@ -417,8 +394,8 @@ function setupSslSection() {
 }
 
 async function loadSslStatus() {
-  const bannerText = document.getElementById('screenSslStatusText');
-  const dot = document.getElementById('screenSslDot');
+  const bannerText = ui.el('settingsView.sslStatusText');
+  const dot = ui.el('settingsView.sslDot');
   if (!bannerText) return;
 
   try {
@@ -453,7 +430,6 @@ const isTauriDesktop = !!(window.__TAURI_INTERNALS__ || window.__TAURI__);
 const GITHUB_DESKTOP_REPO = isTauriDesktop ? 'blackalex1/sentinel-music-desktop' : 'blackalex1/sentinel-music-server';
 
 async function initAppVersionInfo() {
-  const verEl = document.getElementById('appCurrentVersionText');
   if (isTauriDesktop) {
     try {
       const invoke = window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke;
@@ -462,7 +438,7 @@ async function initAppVersionInfo() {
         if (info && info.version) {
           desktopAppInfo = info;
           CURRENT_APP_VERSION = info.version;
-          if (verEl) verEl.textContent = `v${info.version}`;
+          ui.setText('settingsView.currentVersionText', `v${info.version}`);
         }
       }
     } catch (err) {
@@ -475,7 +451,7 @@ async function initAppVersionInfo() {
         const info = await res.json();
         if (info && info.version) {
           CURRENT_APP_VERSION = info.version;
-          if (verEl) verEl.textContent = `v${info.version}`;
+          ui.setText('settingsView.currentVersionText', `v${info.version}`);
         }
       }
     } catch (_) {}
@@ -483,18 +459,15 @@ async function initAppVersionInfo() {
 }
 
 function setupAppUpdateSection() {
-  const btnCheck = document.getElementById('btnCheckAppUpdate');
-  if (btnCheck) {
-    btnCheck.addEventListener('click', () => checkAppUpdate(false));
-  }
+  ui.on('settingsView.checkUpdateBtn', 'click', () => checkAppUpdate(false));
   initAppVersionInfo();
 }
 
 async function checkAppUpdate(silent = false) {
-  const statusEl = document.getElementById('appUpdateStatusText');
-  const btnCheck = document.getElementById('btnCheckAppUpdate');
-  const btnDownload = document.getElementById('btnDownloadAppUpdate');
-  const notesEl = document.getElementById('appUpdateNotes');
+  const statusEl = ui.el('settingsView.updateStatusText');
+  const btnCheck = ui.el('settingsView.checkUpdateBtn');
+  const btnDownload = ui.el('settingsView.downloadUpdateBtn');
+  const notesEl = ui.el('settingsView.updateNotes');
 
   if (!statusEl) return;
 
@@ -647,9 +620,9 @@ async function triggerServerUpdate(latestTag) {
   );
   if (!confirmed) return;
 
-  const statusEl = document.getElementById('appUpdateStatusText');
-  const btnDownload = document.getElementById('btnDownloadAppUpdate');
-  const btnCheck = document.getElementById('btnCheckAppUpdate');
+  const statusEl = ui.el('settingsView.updateStatusText');
+  const btnDownload = ui.el('settingsView.downloadUpdateBtn');
+  const btnCheck = ui.el('settingsView.checkUpdateBtn');
 
   if (btnDownload) {
     btnDownload.disabled = true;

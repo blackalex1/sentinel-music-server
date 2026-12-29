@@ -7,6 +7,7 @@ import { getApiBase, getAuthToken, buildCoverUrl, buildStreamUrl, buildPreviewUr
 import { sendReaction, fetchShuffleTracks, ensureMediaToken } from './api.js';
 import { icon } from './core/icons.js';
 import { audioFx } from './audioFx.js';
+import { ui } from '../facade/index.js';
 
 function emitRemoteCommand(targetDeviceId, command, payload = {}) {
   if (!targetDeviceId || typeof window === 'undefined') return;
@@ -23,6 +24,17 @@ let masterGainNode = null;
 let isAudioGraphInitialized = false;
 let playbackRetryCount = 0;
 let isRetryingPlayback = false;
+let activePlayRequestId = 0;
+let preservedSessionTimestamp = null;
+let preservedSessionUntil = 0;
+
+function hasPlayableAudioSource() {
+  if (!audio) return false;
+  const rawAttr = audio.getAttribute('src');
+  if (!rawAttr || !rawAttr.trim()) return false;
+  const resolved = audio.src || '';
+  return Boolean(resolved && resolved !== window.location.href && !resolved.endsWith('/null'));
+}
 
 export function ensureAudioGraph() {
   if (!audio) return;
@@ -91,11 +103,21 @@ export function applyTrackLoudnessGain(track) {
 export function toggleLoudnessNormalization() {
   const next = !state.isLoudnessNormalization;
   updateState('isLoudnessNormalization', next);
+  if (state.selectedRemoteDevice) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('remote:mark-fx-interaction'));
+    }
+    emitRemoteCommand(state.selectedRemoteDevice.id, 'SET_LIMITER', {
+      loudness_enabled: next
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('loudness:changed', { detail: next }));
+    }
+    updateLoudnessBadgeUI();
+    return;
+  }
   localStorage.setItem('sentinel_loudness_norm', next ? 'true' : 'false');
   applyTrackLoudnessGain(state.currentTrack);
-  const msg = next
-    ? 'Нормализация громкости (EBU R128) включена'
-    : 'Нормализация громкости отключена (исходный мастер)';
   window.dispatchEvent(new CustomEvent('loudness:changed', { detail: next }));
   updateLoudnessBadgeUI();
 }
@@ -105,8 +127,8 @@ export function updateLoudnessBadgeUI() {
   const gain = state.currentTrackGain;
   const lufs = state.currentTrackLoudness;
 
-  const btnMain = document.getElementById('btnLoudnessNorm');
-  const btnExp = document.getElementById('btnExpandedLoudnessNorm');
+  const btnMain = ui.el('equalizerModal.loudnessToggle');
+  const btnExp = null;
 
   let title = 'Нормализация громкости EBU R128 (-14 LUFS): ';
   if (isEnabled) {
@@ -129,9 +151,9 @@ export function updateLoudnessBadgeUI() {
   });
 
   // Синхронизируем тумблер и бейдж в окне настроек звука/эквалайзера
-  const loudnessToggle = document.getElementById('loudnessPowerToggle');
-  const loudnessStatus = document.getElementById('loudnessPowerStatus');
-  const loudnessBadge = document.getElementById('loudnessTrackBadge');
+  const loudnessToggle = ui.el('equalizerModal.loudnessToggle');
+  const loudnessStatus = ui.el('equalizerModal.loudnessStatus');
+  const loudnessBadge = ui.el('equalizerModal.loudnessBadge');
 
   if (loudnessToggle) loudnessToggle.checked = isEnabled;
   if (loudnessStatus) {
@@ -153,8 +175,8 @@ export function updateLoudnessBadgeUI() {
   }
 
   // Обновляем состояние единой кнопки эквалайзера в панели плеера
-  const btnPlayerEq = document.getElementById('btnPlayerEqualizer');
-  const btnExpandedEq = document.getElementById('btnExpandedEqualizer');
+  const btnPlayerEq = ui.el('player.equalizerBtn');
+  const btnExpandedEq = ui.el('expandedPlayer.equalizerBtn');
   const fxState = audioFx.getState();
   const isActive = fxState.isEnabled || fxState.currentLimiterMode !== 'off' || isEnabled;
   [btnPlayerEq, btnExpandedEq].forEach(btn => {
@@ -167,7 +189,7 @@ export function getAudioElement() {
 }
 
 export function initPlayer() {
-  audio = document.getElementById('audioElement');
+  audio = ui.el('app.audioElement');
   if (!audio) {
     audio = new Audio();
     audio.id = 'audioElement';
@@ -282,14 +304,25 @@ export function initPlayer() {
       console.log(`[Player] Попытка восстановления потока (${playbackRetryCount}/2) для «${trackName}» с позиции ${resumePos.toFixed(1)} сек...`);
 
       try {
+        if (getAuthToken() && isMediaTokenStale()) {
+          await ensureMediaToken(true);
+        }
         const token = getAuthToken();
         const base = getApiBase();
         const checkUrl = `${base}/api/stream/${current.id}`;
 
-        const resp = await fetch(checkUrl, {
+        let resp = await fetch(checkUrl, {
           method: 'HEAD',
           headers: token ? { 'Authorization': `Bearer ${token}` } : {}
         }).catch(() => null);
+
+        if (resp && (resp.status === 401 || resp.status === 403) && getAuthToken()) {
+          await ensureMediaToken(true);
+          resp = await fetch(checkUrl, {
+            method: 'HEAD',
+            headers: { 'Authorization': `Bearer ${getAuthToken()}` }
+          }).catch(() => null);
+        }
 
         // Сервер явно подтвердил 404 (файл действительно отсутствует)
         if (resp && resp.status === 404) {
@@ -301,12 +334,17 @@ export function initPlayer() {
             detail: `Аудиофайл «${trackName}» отсутствует на сервере (404)`
           }));
 
-          // Удаляем подтвержденно отсутствующий трек из очереди и локального состояния
+          // Удаляем подтвержденно отсутствующий трек из очереди и сдвигаем queueIndex без пропуска следующего трека
           if (current.id) {
+            const currentQueue = Array.isArray(state.queue) ? state.queue : [];
+            const removedIdx = currentQueue.findIndex(t => t.id === current.id);
             const updatedTracks = (state.tracks || []).filter(t => t.id !== current.id);
-            const updatedQueue = (state.queue || []).filter(t => t.id !== current.id);
+            const updatedQueue = currentQueue.filter(t => t.id !== current.id);
             updateState('tracks', updatedTracks);
             updateState('queue', updatedQueue);
+            if (removedIdx >= 0 && removedIdx <= state.queueIndex) {
+              updateState('queueIndex', Math.max(-1, state.queueIndex - 1));
+            }
 
             window.dispatchEvent(new CustomEvent('track:deleted', { detail: { trackId: current.id } }));
             window.dispatchEvent(new CustomEvent('queue:updated'));
@@ -323,17 +361,28 @@ export function initPlayer() {
             }
           }
 
-          // Автоматически переходим к следующему треку в очереди
           if (state.queue && state.queue.length > 0) {
             nextTrack();
+          } else {
+            updateState('currentTrack', null);
+            updateTrackInfoUI(null);
+            if (audio) {
+              audio.pause();
+              audio.removeAttribute('src');
+              audio.load();
+            }
           }
           return;
         }
 
-        // Если файл доступен (200 / 206) или временная сетевая задержка — перезапускаем поток
+        // Если файл доступен (200 / 206) или токен ?mt= обновлён — перезапускаем поток со свежим URL
         setTimeout(() => {
           if (state.currentTrack && state.currentTrack.id === current.id) {
-            audio.load();
+            if (!current.is_preview && !current.is_candidate && current.id > 0) {
+              audio.src = buildStreamUrl(current.id);
+            } else {
+              audio.load();
+            }
             if (resumePos > 0) {
               const onMetadata = () => {
                 try {
@@ -392,9 +441,14 @@ export function initPlayer() {
       if (typeof state.isPlaying === 'boolean') {
         updatePlayButtonsUI(state.isPlaying);
       }
-      updateVolumeControlsUI(state.volume, Boolean(state.isMuted));
+      const isDraggingVol = typeof document !== 'undefined' && typeof document.querySelector === 'function'
+        && Boolean(document.querySelector('#volumeSlider.is-dragging, #expandedVolumeBar.is-dragging'));
+      if (!isDraggingVol) {
+        updateVolumeControlsUI(state.volume, Boolean(state.isMuted));
+      }
       updateShuffleControlsUI(Boolean(state.isShuffle));
       updateRepeatControlsUI(state.repeatMode || 'off');
+      updateLoudnessBadgeUI();
       updateTimelineUI();
     });
 
@@ -434,10 +488,9 @@ export function initPlayer() {
 function handleIncomingRemoteCommand(command, payload = {}, setToast = () => {}) {
   switch (command) {
     case 'PLAY': {
-      const hasValidSource = audio && audio.src && audio.src !== window.location.href && !audio.src.endsWith('/null');
-      if (!hasValidSource) {
+      if (!hasPlayableAudioSource()) {
         if (state.currentTrack) {
-          playTrack(state.currentTrack, state.queue, false, true, state.currentTime || 0);
+          playTrack(state.currentTrack, state.queue, Boolean(state.isStreamActive), true, state.currentTime || 0);
         } else if (state.tracks && state.tracks.length > 0) {
           playTrack(state.tracks[0], state.tracks, false, true, 0);
         }
@@ -445,7 +498,7 @@ function handleIncomingRemoteCommand(command, payload = {}, setToast = () => {})
         audio.play().catch(e => {
           console.warn('[Sentinel Connect] Ошибка запуска аудио:', e);
           if (state.currentTrack) {
-            playTrack(state.currentTrack, state.queue, false, true, state.currentTime || 0);
+            playTrack(state.currentTrack, state.queue, Boolean(state.isStreamActive), true, state.currentTime || 0);
           }
         });
       }
@@ -472,10 +525,9 @@ function handleIncomingRemoteCommand(command, payload = {}, setToast = () => {})
         updatePlayButtonsUI(false);
         setToast('Пауза (удаленно)');
       } else {
-        const hasValidSource = audio && audio.src && audio.src !== window.location.href && !audio.src.endsWith('/null');
-        if (!hasValidSource) {
+        if (!hasPlayableAudioSource()) {
           if (state.currentTrack) {
-            playTrack(state.currentTrack, state.queue, false, true, state.currentTime || 0);
+            playTrack(state.currentTrack, state.queue, Boolean(state.isStreamActive), true, state.currentTime || 0);
           } else if (state.tracks && state.tracks.length > 0) {
             playTrack(state.tracks[0], state.tracks, false, true, 0);
           }
@@ -483,7 +535,7 @@ function handleIncomingRemoteCommand(command, payload = {}, setToast = () => {})
           audio.play().catch(e => {
             console.warn('[Sentinel Connect] Ошибка запуска аудио при toggle:', e);
             if (state.currentTrack) {
-              playTrack(state.currentTrack, state.queue, false, true, state.currentTime || 0);
+              playTrack(state.currentTrack, state.queue, Boolean(state.isStreamActive), true, state.currentTime || 0);
             }
           });
         }
@@ -554,7 +606,8 @@ function handleIncomingRemoteCommand(command, payload = {}, setToast = () => {})
           ? Number(payload.position_seconds)
           : ((payload.position_ms !== undefined) ? Number(payload.position_ms) / 1000.0 : 0);
 
-        playTrack(track, payload.queue || null, false, autoPlay, posSec);
+        const isRemoteFlow = Boolean(payload.is_flow ?? payload.is_stream ?? state.isStreamActive);
+        playTrack(track, payload.queue || null, isRemoteFlow, autoPlay, posSec);
         setToast(autoPlay
           ? `Удаленный запуск: ${track.artist || ''} - ${track.title || ''}`
           : `Передано на ПК: ${track.artist || ''} - ${track.title || ''}`);
@@ -707,8 +760,16 @@ export async function initServerShuffleQueue(seedTrack) {
   }
 }
 
-export async function playTrack(track, queueList = null, isStream = false, autoPlay = true, startPosition = 0, isNavigatingBack = false) {
+export async function playTrack(track, queueList = null, isStream = false, autoPlay = true, startPosition = 0, isNavigatingBack = false, options = {}) {
   if (!track) return;
+  const reqId = ++activePlayRequestId;
+  if (options && options.sessionTimestamp) {
+    preservedSessionTimestamp = options.sessionTimestamp;
+    preservedSessionUntil = Date.now() + 3000;
+  } else {
+    preservedSessionTimestamp = null;
+    preservedSessionUntil = 0;
+  }
 
   // 1. Всегда сохраняем предыдущий трек в историю (если не возвращаемся назад по истории)
   if (!isNavigatingBack && state.currentTrack && state.currentTrack.id !== track.id) {
@@ -850,6 +911,7 @@ export async function playTrack(track, queueList = null, isStream = false, autoP
   if (getAuthToken() && isMediaTokenStale()) {
     await ensureMediaToken(true);
   }
+  if (reqId !== activePlayRequestId) return;
   const cid = track.candidate_id || track.candidateId;
   const isPreview = Boolean(
     track.is_preview ||
@@ -878,6 +940,7 @@ export async function playTrack(track, queueList = null, isStream = false, autoP
 
   if (startPosition > 0) {
     const applySeek = () => {
+      if (reqId !== activePlayRequestId) return;
       try {
         audio.currentTime = startPosition;
         updateState('currentTime', startPosition);
@@ -896,8 +959,10 @@ export async function playTrack(track, queueList = null, isStream = false, autoP
   if (autoPlay) {
     audio.play().catch(e => {
       console.warn('Автовоспроизведение заблокировано браузером', e);
-      updateState('isPlaying', false);
-      updatePlayButtonsUI(false);
+      if (reqId === activePlayRequestId) {
+        updateState('isPlaying', false);
+        updatePlayButtonsUI(false);
+      }
     });
     updateState('isPlaying', true);
     updatePlayButtonsUI(true);
@@ -923,7 +988,7 @@ export async function playTrack(track, queueList = null, isStream = false, autoP
   // Оповещения об изменении трека и обновлении очереди
   window.dispatchEvent(new CustomEvent('track:changed', { detail: track }));
   window.dispatchEvent(new CustomEvent('queue:updated'));
-  savePlaybackSession(true);
+  savePlaybackSession(true, options?.sessionTimestamp || null);
 }
 
 export function togglePlay() {
@@ -935,19 +1000,19 @@ export function togglePlay() {
     if (audio && !audio.paused) audio.pause();
     return;
   }
-  if ((!audio.src || audio.src === window.location.href || audio.src.endsWith('/null')) && state.currentTrack) {
-    playTrack(state.currentTrack, state.queue, false, true, state.currentTime || 0);
-    return;
-  }
-  if (!audio.src && state.tracks.length > 0) {
-    playTrack(state.tracks[0], state.tracks);
+  if (!hasPlayableAudioSource()) {
+    if (state.currentTrack) {
+      playTrack(state.currentTrack, state.queue, Boolean(state.isStreamActive), true, state.currentTime || 0);
+    } else if (state.tracks && state.tracks.length > 0) {
+      playTrack(state.tracks[0], state.tracks);
+    }
     return;
   }
   if (audio.paused) {
     audio.play().catch((e) => {
       console.warn('[Player] Ошибка запуска воспроизведения:', e);
       if (state.currentTrack) {
-        playTrack(state.currentTrack, state.queue, false, true, state.currentTime || 0);
+        playTrack(state.currentTrack, state.queue, Boolean(state.isStreamActive), true, state.currentTime || 0);
       }
     });
   } else {
@@ -974,6 +1039,14 @@ export function resumeTrack() {
     updatePlayButtonsUI(true);
     return;
   }
+  if (!hasPlayableAudioSource()) {
+    if (state.currentTrack) {
+      playTrack(state.currentTrack, state.queue, Boolean(state.isStreamActive), true, state.currentTime || 0);
+    } else if (state.tracks && state.tracks.length > 0) {
+      playTrack(state.tracks[0], state.tracks);
+    }
+    return;
+  }
   if (audio && audio.paused) {
     audio.play().catch(e => {
       console.warn('[Player] Ошибка возобновления воспроизведения:', e);
@@ -991,11 +1064,11 @@ export async function nextTrack() {
     return;
   }
 
-  // Если играл трек предпрослушивания — возвращаемся к текущей очереди медиатеки
+  // Если играл трек предпрослушивания — возвращаемся к текущей очереди медиатеки без перетасовки
   if (state.currentTrack && (state.currentTrack.is_preview || state.currentTrack.is_candidate)) {
     if (state.queue && state.queue.length > 0) {
       const targetIdx = (typeof state.queueIndex === 'number' && state.queueIndex >= 0 && state.queueIndex < state.queue.length) ? state.queueIndex : 0;
-      playTrack(state.queue[targetIdx], state.queue);
+      playTrack(state.queue[targetIdx], null, Boolean(state.isStreamActive));
       return;
     }
   }
@@ -1053,11 +1126,11 @@ export function prevTrack() {
     return;
   }
 
-  // Если играл трек предпрослушивания — возвращаемся к текущей очереди медиатеки
+  // Если играл трек предпрослушивания — возвращаемся к текущей очереди медиатеки без перетасовки
   if (state.currentTrack && (state.currentTrack.is_preview || state.currentTrack.is_candidate)) {
     if (state.queue && state.queue.length > 0) {
       const targetIdx = (typeof state.queueIndex === 'number' && state.queueIndex >= 0 && state.queueIndex < state.queue.length) ? state.queueIndex : 0;
-      playTrack(state.queue[targetIdx], state.queue);
+      playTrack(state.queue[targetIdx], null, Boolean(state.isStreamActive));
       return;
     }
   }
@@ -1072,7 +1145,7 @@ export function prevTrack() {
       const newQueue = [prevTrackFromHistory, ...state.queue];
       updateState('queue', newQueue);
       updateState('queueIndex', 0);
-      playTrack(prevTrackFromHistory, null, false, true, 0, true);
+      playTrack(prevTrackFromHistory, null, Boolean(state.isStreamActive), true, 0, true);
       return;
     }
     // В режиме Shuffle не прыгаем в случайный конец очереди при отсутствии истории
@@ -1084,7 +1157,40 @@ export function prevTrack() {
   }
 
   updateState('queueIndex', prevIdx);
-  playTrack(state.queue[prevIdx], null, false, true, 0, true);
+  playTrack(state.queue[prevIdx], null, Boolean(state.isStreamActive), true, 0, true);
+}
+
+let timelineDragging = false;
+let lastRemoteVolumeSyncAt = 0;
+
+export function isTimelineDragging() {
+  return timelineDragging;
+}
+
+export function setTimelineDragging(active) {
+  timelineDragging = Boolean(active);
+}
+
+export function previewTimelinePercentage(pct) {
+  const clamped = Math.max(0, Math.min(1, Number(pct) || 0));
+  const isRemote = Boolean(state.selectedRemoteDevice);
+  const durSec = (!isRemote && audio && !isNaN(audio.duration) && audio.duration > 0)
+    ? audio.duration
+    : (state.duration || (state.currentTrack ? state.currentTrack.duration : 0));
+
+  const pctStr = `${clamped * 100}%`;
+  const fill = ui.el('player.timelineFill');
+  if (fill) fill.style.width = pctStr;
+  const expFill = ui.el('expandedPlayer.timelineFill');
+  if (expFill) expFill.style.width = pctStr;
+
+  if (durSec > 0) {
+    const previewTime = formatTime(clamped * durSec);
+    const cur = ui.el('player.timeCurrent');
+    if (cur) cur.textContent = previewTime;
+    const expCur = ui.el('expandedPlayer.timeCurrent');
+    if (expCur) expCur.textContent = previewTime;
+  }
 }
 
 export function seekPercentage(pct) {
@@ -1119,34 +1225,67 @@ export function seekTime(seconds) {
 }
 
 function updateVolumeControlsUI(volume, isMuted) {
-  const v = Math.max(0, Math.min(1, Number(volume) || 0));
-  const width = isMuted ? '0%' : `${v * 100}%`;
-  const fill = document.getElementById('volumeFill');
+  const raw = Number(volume);
+  const v = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0;
+  const muted = Boolean(isMuted) || v === 0;
+  const pctInt = muted ? 0 : Math.round(v * 100);
+  const width = muted ? '0%' : `${v * 100}%`;
+  const pctLabel = `${pctInt}%`;
+  const ariaText = muted ? 'Без звука' : pctLabel;
+
+  const fill = ui.el('player.volumeFill');
   if (fill) fill.style.width = width;
-  const expFill = document.getElementById('expandedVolumeFill');
+  const expFill = ui.el('expandedPlayer.volumeFill');
   if (expFill) expFill.style.width = width;
-  const mutedIcon = isMuted || v === 0;
-  const btnVol = document.getElementById('btnVolumeIcon');
-  if (btnVol) btnVol.innerHTML = mutedIcon ? icon('volumeMute', { size: 18 }) : icon('volume', { size: 18 });
-  const btnExpVol = document.getElementById('btnExpandedVolumeIcon');
-  if (btnExpVol) btnExpVol.innerHTML = mutedIcon ? icon('volumeMute', { size: 18 }) : icon('volume', { size: 18 });
+
+  const slider = ui.el('player.volumeSlider');
+  if (slider) {
+    if (typeof slider.setAttribute === 'function') {
+      slider.setAttribute('aria-valuenow', String(pctInt));
+      slider.setAttribute('aria-valuetext', ariaText);
+    }
+    if (slider.dataset) slider.dataset.volumePct = pctLabel;
+  }
+
+  const expSlider = ui.el('expandedPlayer.volumeBar');
+  if (expSlider) {
+    if (typeof expSlider.setAttribute === 'function') {
+      expSlider.setAttribute('aria-valuenow', String(pctInt));
+      expSlider.setAttribute('aria-valuetext', ariaText);
+    }
+    if (expSlider.dataset) expSlider.dataset.volumePct = pctLabel;
+  }
+
+  const volTextEl = typeof document !== 'undefined' ? document.getElementById('volumePercentLabel') : null;
+  if (volTextEl) {
+    volTextEl.textContent = pctLabel;
+    if (volTextEl.classList) volTextEl.classList.toggle('is-muted', muted);
+  }
+  const expVolTextEl = typeof document !== 'undefined' ? document.getElementById('expandedVolumePercentLabel') : null;
+  if (expVolTextEl) {
+    expVolTextEl.textContent = pctLabel;
+    if (expVolTextEl.classList) expVolTextEl.classList.toggle('is-muted', muted);
+  }
+
+  const btnVol = ui.el('player.volumeBtn');
+  if (btnVol) btnVol.innerHTML = muted ? icon('volumeMute', { size: 18 }) : icon('volume', { size: 18 });
+  const btnExpVol = ui.el('expandedPlayer.volumeBtn');
+  if (btnExpVol) btnExpVol.innerHTML = muted ? icon('volumeMute', { size: 18 }) : icon('volume', { size: 18 });
 }
 
 function updateShuffleControlsUI(isShuffle) {
-  const btn = document.getElementById('btnShuffle');
-  if (btn) btn.classList.toggle('active', Boolean(isShuffle));
-  const expBtn = document.getElementById('btnExpandedShuffle');
-  if (expBtn) expBtn.classList.toggle('active', Boolean(isShuffle));
+  ui.toggleClass('player.shuffleBtn', 'active', Boolean(isShuffle));
+  ui.toggleClass('expandedPlayer.shuffleBtn', 'active', Boolean(isShuffle));
 }
 
 function updateRepeatControlsUI(mode) {
   const valid = ['off', 'all', 'one'].includes(mode) ? mode : 'off';
-  const btn = document.getElementById('btnRepeat');
+  const btn = ui.el('player.repeatBtn');
   if (btn) {
     btn.classList.toggle('active', valid !== 'off');
     btn.innerHTML = valid === 'one' ? icon('repeatOne', { size: 17 }) : icon('repeat', { size: 17 });
   }
-  const expBtn = document.getElementById('btnExpandedRepeat');
+  const expBtn = ui.el('expandedPlayer.repeatBtn');
   if (expBtn) {
     expBtn.classList.toggle('active', valid !== 'off');
     expBtn.innerHTML = valid === 'one' ? icon('repeatOne', { size: 20 }) : icon('repeat', { size: 20 });
@@ -1162,7 +1301,9 @@ function applyLocalAudioGain(volume, isMuted) {
       masterGainNode.gain.value = isMuted ? 0 : volume;
     }
   } else if (audio) {
-    audio.volume = volume;
+    const gainDb = typeof state.currentTrackGain === 'number' ? state.currentTrackGain : 0.0;
+    const linearGain = state.isLoudnessNormalization ? Math.pow(10, gainDb / 20.0) : 1.0;
+    audio.volume = isMuted ? 0 : Math.max(0, Math.min(1.0, volume * linearGain));
   }
   if (audio) {
     audio.muted = Boolean(isMuted);
@@ -1179,13 +1320,19 @@ function restoreLocalPlaybackPreferences() {
   updateState('volume', savedVol);
   updateState('isMuted', savedMuted);
   updateState('repeatMode', savedRepeat);
+  const savedLoudness = localStorage.getItem('sentinel_loudness_norm') === 'true';
+  updateState('isLoudnessNormalization', savedLoudness);
+  applyTrackLoudnessGain(state.currentTrack);
   applyLocalAudioGain(savedVol, savedMuted);
   updateVolumeControlsUI(savedVol, savedMuted);
   updateRepeatControlsUI(savedRepeat);
+  updateLoudnessBadgeUI();
 }
 
-export function setVolume(val) {
-  const v = Math.max(0, Math.min(1, val));
+export function setVolume(val, options = {}) {
+  const { commitRemote = true } = options;
+  const num = Number(val);
+  const v = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0;
   updateState('volume', v);
   if (v > 0 && state.isMuted) {
     updateState('isMuted', false);
@@ -1195,7 +1342,11 @@ export function setVolume(val) {
   }
   updateVolumeControlsUI(v, Boolean(state.isMuted));
   if (state.selectedRemoteDevice) {
-    emitRemoteCommand(state.selectedRemoteDevice.id, 'SET_VOLUME', { volume: v });
+    const now = Date.now();
+    if (commitRemote || now - lastRemoteVolumeSyncAt >= 90) {
+      lastRemoteVolumeSyncAt = now;
+      emitRemoteCommand(state.selectedRemoteDevice.id, 'SET_VOLUME', { volume: v });
+    }
     return;
   }
   try {
@@ -1281,8 +1432,7 @@ export async function playShuffleTracks(mood = null) {
     if (!shuffled || shuffled.length === 0) return;
 
     updateState('isShuffle', true);
-    const btn = document.getElementById('btnShuffle');
-    if (btn) btn.classList.add('active');
+    ui.toggleClass('player.shuffleBtn', 'active', true);
 
     playTrack(shuffled[0], shuffled, false);
     const moodNameMap = { energy: 'бодрых треков', chill: 'спокойных треков', happy: 'радостных треков', sad: 'грустных треков' };
@@ -1342,9 +1492,10 @@ export function formatTime(seconds) {
 }
 
 export function updateTimelineUI() {
-  const cur = document.getElementById('timeCurrent');
-  const dur = document.getElementById('timeTotal');
-  const fill = document.getElementById('timelineFill');
+  if (timelineDragging) return;
+  const cur = ui.el('player.timeCurrent');
+  const dur = ui.el('player.timeTotal');
+  const fill = ui.el('player.timelineFill');
 
   const isRemote = Boolean(state.selectedRemoteDevice);
   const curSec = (!isRemote && audio && !isNaN(audio.currentTime) && audio.currentTime > 0) ? audio.currentTime : (state.currentTime || 0);
@@ -1359,23 +1510,18 @@ export function updateTimelineUI() {
 }
 
 export function updatePlayButtonsUI(isPlaying) {
-  const mainBtn = document.getElementById('ctrlPlayBtn');
+  const mainBtn = ui.el('player.playBtn');
   if (mainBtn) mainBtn.innerHTML = isPlaying ? icon('pause', { size: 18 }) : icon('play', { size: 18 });
 
   // Сфера и виджет Потока должны отражать паузу/воспроизведение ТОЛЬКО если активен сам Поток!
   const isStreamPlaying = isPlaying && !!state.isStreamActive;
 
-  const orbBtn = document.getElementById('streamOrbBtn');
-  const orb = document.getElementById('streamOrb');
-  if (orbBtn) orbBtn.innerHTML = isStreamPlaying ? icon('pause', { size: 24 }) : icon('play', { size: 24 });
-  if (orb) orb.classList.toggle('playing', isStreamPlaying);
-
-  const streamLargeIcon = document.getElementById('streamOrbLargeIcon');
+  const streamLargeIcon = ui.el('streamView.orbIcon');
   if (streamLargeIcon) {
     streamLargeIcon.innerHTML = isStreamPlaying ? icon('pause', { size: 38 }) : icon('play', { size: 38 });
   }
 
-  const streamOrbLargeBtn = document.getElementById('streamOrbLargeBtn');
+  const streamOrbLargeBtn = ui.el('streamView.orbBtn');
   if (streamOrbLargeBtn) {
     if (isStreamPlaying) {
       streamOrbLargeBtn.title = 'Приостановить Поток (Пробел)';
@@ -1386,16 +1532,26 @@ export function updatePlayButtonsUI(isPlaying) {
     }
   }
 
-  const streamOrbStage = document.getElementById('streamOrbStage');
-  if (streamOrbStage) {
-    streamOrbStage.classList.toggle('playing', isStreamPlaying);
-  }
+  ui.toggleClass('streamView.orbStage', 'playing', isStreamPlaying);
 }
 
 export function updateTrackInfoUI(track) {
-  const title = document.getElementById('playerTrackTitle');
-  const artist = document.getElementById('playerTrackArtist');
-  const cover = document.getElementById('playerTrackCover');
+  const title = ui.el('player.trackTitle');
+  const artist = ui.el('player.trackArtist');
+  const cover = ui.el('player.trackCover');
+
+  if (!track) {
+    if (title) title.textContent = 'Трек не выбран';
+    if (artist) artist.textContent = 'Sentinel Music';
+    if (cover) {
+      cover.removeAttribute('src');
+      cover.style.display = 'none';
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('player:reaction-sync', { detail: { trackId: null, isLiked: false, isDisliked: false } }));
+    }
+    return;
+  }
 
   if (title) title.textContent = track.title || 'Без названия';
   if (artist) artist.textContent = track.artist || 'Неизвестный исполнитель';
@@ -1433,8 +1589,8 @@ function setupMediaSession(track) {
       artwork
     });
 
-    navigator.mediaSession.setActionHandler('play', togglePlay);
-    navigator.mediaSession.setActionHandler('pause', togglePlay);
+    navigator.mediaSession.setActionHandler('play', resumeTrack);
+    navigator.mediaSession.setActionHandler('pause', pauseTrack);
     navigator.mediaSession.setActionHandler('previoustrack', prevTrack);
     navigator.mediaSession.setActionHandler('nexttrack', nextTrack);
   }
@@ -1540,7 +1696,7 @@ export function clearHistory() {
 export function playQueueTrackAt(absoluteIndex) {
   if (!state.queue || absoluteIndex < 0 || absoluteIndex >= state.queue.length) return;
   updateState('queueIndex', absoluteIndex);
-  playTrack(state.queue[absoluteIndex]);
+  playTrack(state.queue[absoluteIndex], null, Boolean(state.isStreamActive));
 }
 
 /**
@@ -1548,37 +1704,46 @@ export function playQueueTrackAt(absoluteIndex) {
  */
 export function playHistoryTrack(track) {
   if (!track) return;
-  playNextInQueue(track);
-  nextTrack();
+  playTrack(track, null, false, true, 0);
 }
 
 /**
  * Очистка удаленного трека из текущего воспроизведения, очереди и истории.
  */
 export function handleTrackDeleted(trackId) {
-  // 1. Если удаленный трек играет прямо сейчас
-  if (state.currentTrack && state.currentTrack.id === trackId) {
-    if (state.queue && state.queue.length > 1) {
+  const curQueue = Array.isArray(state.queue) ? state.queue : [];
+  const removedIdx = curQueue.findIndex(t => t.id === trackId);
+  const isDeletingCurrent = Boolean(state.currentTrack && state.currentTrack.id === trackId);
+
+  if (curQueue.length > 0 && removedIdx >= 0) {
+    const newQueue = curQueue.filter(t => t.id !== trackId);
+    updateState('queue', newQueue);
+    if (removedIdx < state.queueIndex) {
+      updateState('queueIndex', Math.max(0, state.queueIndex - 1));
+    } else if (isDeletingCurrent) {
+      updateState('queueIndex', Math.max(-1, removedIdx - 1));
+    } else if (state.queueIndex >= newQueue.length) {
+      updateState('queueIndex', Math.max(0, newQueue.length - 1));
+    }
+    window.dispatchEvent(new CustomEvent('queue:updated'));
+  }
+
+  if (isDeletingCurrent) {
+    if (Array.isArray(state.queue) && state.queue.length > 0) {
       nextTrack();
     } else {
       if (audio) {
         audio.pause();
-        audio.src = '';
+        audio.removeAttribute('src');
+        audio.load();
       }
       updateState('currentTrack', null);
       updateState('isPlaying', false);
-    }
-  }
-
-  // 2. Удаляем из очереди воспроизведения
-  if (Array.isArray(state.queue)) {
-    const newQueue = state.queue.filter(t => t.id !== trackId);
-    if (newQueue.length !== state.queue.length) {
-      updateState('queue', newQueue);
-      if (state.queueIndex >= newQueue.length) {
-        updateState('queueIndex', Math.max(0, newQueue.length - 1));
-      }
-      window.dispatchEvent(new CustomEvent('queue:updated'));
+      updateState('currentTime', 0);
+      updateState('duration', 0);
+      updateTrackInfoUI(null);
+      updatePlayButtonsUI(false);
+      updateTimelineUI();
     }
   }
 
@@ -1607,11 +1772,13 @@ export function savePlaybackSession(force = false, customTimestamp = null) {
     return;
   }
 
-  const now = customTimestamp || Date.now();
-  if (!force && !customTimestamp && Date.now() - lastSavePlaybackTime < 1000) {
+  const activePreserved = (Date.now() < preservedSessionUntil && preservedSessionTimestamp) ? preservedSessionTimestamp : null;
+  const effectiveCustomTs = customTimestamp || activePreserved;
+  const now = effectiveCustomTs || Date.now();
+  if (!force && !effectiveCustomTs && Date.now() - lastSavePlaybackTime < 1000) {
     return;
   }
-  if (!customTimestamp) {
+  if (!effectiveCustomTs) {
     lastSavePlaybackTime = Date.now();
   }
 
@@ -1648,7 +1815,7 @@ export function restorePlaybackSession() {
 
     if (session.repeatMode) {
       updateState('repeatMode', session.repeatMode);
-      const btnRepeat = document.getElementById('btnRepeat');
+      const btnRepeat = ui.el('player.repeatBtn');
       if (btnRepeat) {
         btnRepeat.classList.toggle('active', session.repeatMode !== 'off');
         btnRepeat.innerHTML = session.repeatMode === 'one' ? icon('repeatOne', { size: 17 }) : icon('repeat', { size: 17 });
@@ -1656,8 +1823,7 @@ export function restorePlaybackSession() {
     }
     if (typeof session.isShuffle === 'boolean') {
       updateState('isShuffle', session.isShuffle);
-      const btnShuffle = document.getElementById('btnShuffle');
-      if (btnShuffle) btnShuffle.classList.toggle('active', session.isShuffle);
+      ui.toggleClass('player.shuffleBtn', 'active', session.isShuffle);
     }
     if (Array.isArray(session.history)) {
       updateState('history', session.history);
@@ -1675,8 +1841,8 @@ export function restorePlaybackSession() {
     updateState('queue', queue);
     updateState('queueIndex', qIndex);
 
-    // Восстанавливаем плеер в режиме паузы на точной секунде (autoPlay = false)
-    playTrack(session.currentTrack, null, false, false, pos);
+    // Восстанавливаем плеер в режиме паузы на точной секунде (autoPlay = false) с сохранением исходного timestamp
+    playTrack(session.currentTrack, null, false, false, pos, false, { sessionTimestamp: originalTimestamp });
 
     // Гарантируем сохранение очереди и индекса
     updateState('queue', queue);
@@ -1710,7 +1876,7 @@ export function restorePlaybackFromRemote(session) {
 
     updateState('queue', queue);
     updateState('queueIndex', qIndex);
-    playTrack(track, null, false, false, posSec);
+    playTrack(track, null, false, false, posSec, false, { sessionTimestamp: remoteTimestamp });
     updateState('queue', queue);
     updateState('queueIndex', qIndex);
     window.dispatchEvent(new CustomEvent('queue:updated'));

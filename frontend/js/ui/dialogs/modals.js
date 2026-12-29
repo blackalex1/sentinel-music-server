@@ -10,6 +10,7 @@ import { handleTrackDeleted } from '../../player.js';
 import { icon } from '../../core/icons.js';
 import { initRemoteConnect, selectPlaybackDevice, refreshDevicesHttp, requestDevices, getOrCreateDeviceId } from '../../services/remote.js';
 import { switchView } from '../navigation.js';
+import { ui } from '../../../facade/index.js';
 
 let pendingTrackForPlaylist = null;
 let pendingTrackToDelete = null;
@@ -39,14 +40,11 @@ function isAudioFile(file) {
 }
 
 function updateUploadModalUI() {
-  const selectedSec = document.getElementById('uploadSelectedSection');
-  const countSpan = document.getElementById('uploadSelectedCount');
-  const filesList = document.getElementById('uploadFilesList');
-  const submitBtn = document.getElementById('btnSubmitUpload');
-  const errorEl = document.getElementById('uploadError');
+  const selectedSec = ui.el('uploadModal.selectedSection');
+  const filesList = ui.el('uploadModal.filesList');
 
-  if (countSpan) countSpan.textContent = selectedUploadFiles.length;
-  if (submitBtn) submitBtn.disabled = selectedUploadFiles.length === 0;
+  ui.setText('uploadModal.selectedCount', selectedUploadFiles.length);
+  ui.setDisabled('uploadModal.submitBtn', selectedUploadFiles.length === 0);
 
   if (selectedSec && filesList) {
     if (selectedUploadFiles.length === 0) {
@@ -67,10 +65,8 @@ function updateUploadModalUI() {
     }
   }
 
-  if (errorEl) {
-    errorEl.style.display = 'none';
-    errorEl.textContent = '';
-  }
+  ui.hide('uploadModal.error');
+  ui.setText('uploadModal.error', '');
 }
 
 function addFilesToUploadQueue(files) {
@@ -78,7 +74,7 @@ function addFilesToUploadQueue(files) {
   let addedCount = 0;
   let rejectedCount = 0;
   const acceptsTxt = Boolean(
-    document.getElementById('uploadFileInput')?.accept?.toLowerCase().includes('.txt')
+    ui.el('uploadModal.fileInput')?.accept?.toLowerCase().includes('.txt')
   );
 
   for (let i = 0; i < files.length; i++) {
@@ -115,37 +111,39 @@ export function setupModals() {
   });
 
   // Закрытие по клику на фон
+  const uploadModalEl = ui.el('uploadModal.root');
   document.querySelectorAll('.modal-overlay').forEach(modal => {
     modal.addEventListener('click', (e) => {
       if (e.target === modal) {
-        if (modal.id === 'uploadTracksModal') {
-          const submitBtn = document.getElementById('btnSubmitUpload');
-          const progressSec = document.getElementById('uploadProgressSection');
+        if (modal === uploadModalEl) {
+          const submitBtn = ui.el('uploadModal.submitBtn');
+          const progressSec = ui.el('uploadModal.progressSection');
           if (submitBtn && submitBtn.disabled && progressSec && progressSec.style.display !== 'none') {
-            // Загрузка в процессе, не закрываем по клику на фон
             return;
           }
           hideUploadTracksModal();
           return;
         }
-        modal.classList.remove('active');
+        ui.closeModalElement(modal);
       }
     });
   });
 
   // Авторизация / Регистрация
-  const authForm = document.getElementById('authForm');
+  const authForm = ui.el('authModal.form');
   if (authForm) {
     authForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const u = document.getElementById('authUsername').value.trim();
-      const p = document.getElementById('authPassword').value.trim();
-      const errEl = document.getElementById('authError');
-      errEl.style.display = 'none';
+      const u = String(ui.getValue('authModal.username') || '').trim();
+      const p = String(ui.getValue('authModal.password') || '').trim();
+      const errEl = ui.el('authModal.error');
+      if (errEl) errEl.style.display = 'none';
 
       if (!u || !p) {
-        errEl.textContent = 'Заполните логин и пароль';
-        errEl.style.display = 'block';
+        if (errEl) {
+          errEl.textContent = 'Заполните логин и пароль';
+          errEl.style.display = 'block';
+        }
         return;
       }
 
@@ -164,72 +162,46 @@ export function setupModals() {
           showToast(`Добро пожаловать, ${data.username}!`);
           if (onAuthSuccessCallback) onAuthSuccessCallback(data);
         } else {
-          errEl.textContent = data.detail || 'Неверный логин или пароль';
-          errEl.style.display = 'block';
+          if (errEl) {
+            errEl.textContent = data.detail || 'Неверный логин или пароль';
+            errEl.style.display = 'block';
+          }
         }
       } catch (err) {
-        errEl.textContent = 'Ошибка сети или соединения с сервером';
-        errEl.style.display = 'block';
+        if (errEl) {
+          errEl.textContent = 'Ошибка сети или соединения с сервером';
+          errEl.style.display = 'block';
+        }
       }
     });
   }
 
   // Создание плейлиста
-  const playlistForm = document.getElementById('playlistForm');
-  if (playlistForm) {
-    playlistForm.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const input = document.getElementById('playlistTitleInput');
-      const title = input.value.trim();
-      if (!title) return;
+  ui.on('playlistModal.cancelBtn', 'click', () => hidePlaylistModal());
+  ui.on('addToPlaylistModal.closeBtn', 'click', () => ui.closeModal('addToPlaylistModal.root'));
 
-      const res = await createPlaylist(title);
-      if (res && res.status === 'created') {
-        input.value = '';
-        hidePlaylistModal();
-        showToast(`Плейлист «${title}» создан`);
-        if (onPlaylistCreatedCallback) onPlaylistCreatedCallback();
-      }
-    });
-  }
+  ui.on('playlistModal.form', 'submit', async (e) => {
+    e.preventDefault();
+    const input = ui.el('playlistModal.titleInput');
+    const title = input ? input.value.trim() : '';
+    if (!title) return;
 
-  // Переход на экран настроек при наличии кнопки шестеренки (обратная совместимость)
-  const btnSettings = document.getElementById('btnServerSettings');
-  if (btnSettings) {
-    btnSettings.addEventListener('click', () => {
-      switchView('settings');
-    });
-  }
+    const res = await createPlaylist(title);
+    if (res && res.status === 'created') {
+      if (input) input.value = '';
+      hidePlaylistModal();
+      showToast(`Плейлист «${title}» создан`);
+      if (onPlaylistCreatedCallback) onPlaylistCreatedCallback();
+    }
+  });
 
   // QR Сопряжение мобильного приложения
-  const btnQrConnect = document.getElementById('btnQrConnect');
-  const btnOpenQrFromSettings = document.getElementById('btnOpenQrFromSettings');
-  const btnCloseQrModal = document.getElementById('btnCloseQrModal');
-  const btnCloseQrModalAction = document.getElementById('btnCloseQrModalAction');
-  const btnCopyQrPayload = document.getElementById('btnCopyQrPayload');
-  const qrPayloadInput = document.getElementById('qrPayloadInput');
-  const btnRefreshQr = document.getElementById('btnRefreshQr');
-  const btnQrApplyHost = document.getElementById('btnQrApplyHost');
-  const qrServerUrlInput = document.getElementById('qrServerUrlInput');
+  const btnCopyQrPayload = ui.el('qrConnectModal.copyPayloadBtn');
+  const qrPayloadInput = ui.el('qrConnectModal.payloadInput');
+  const qrServerUrlInput = ui.el('qrConnectModal.serverUrlInput');
 
-  if (btnQrConnect) {
-    btnQrConnect.addEventListener('click', () => openQrModal());
-  }
-
-  if (btnOpenQrFromSettings) {
-    btnOpenQrFromSettings.addEventListener('click', () => {
-      const serverSettingsModal = document.getElementById('serverSettingsModal');
-      if (serverSettingsModal) serverSettingsModal.classList.remove('active');
-      openQrModal();
-    });
-  }
-
-  if (btnCloseQrModal) {
-    btnCloseQrModal.addEventListener('click', () => hideQrModal());
-  }
-  if (btnCloseQrModalAction) {
-    btnCloseQrModalAction.addEventListener('click', () => hideQrModal());
-  }
+  ui.on('qrConnectModal.closeBtn', 'click', () => hideQrModal());
+  ui.on('qrConnectModal.doneBtn', 'click', () => hideQrModal());
 
   async function performCopyQrPayload() {
     if (!qrPayloadInput || !qrPayloadInput.value) return;
@@ -280,13 +252,12 @@ export function setupModals() {
 
     if (copied) {
       showToast('Строка сопряжения скопирована', 'checkCircle');
-      const btnText = document.getElementById('btnCopyQrPayloadText');
       if (btnCopyQrPayload) {
         btnCopyQrPayload.classList.add('copied');
-        if (btnText) btnText.textContent = 'Скопировано!';
+        ui.setText('qrConnectModal.copyPayloadText', 'Скопировано!');
         setTimeout(() => {
           btnCopyQrPayload.classList.remove('copied');
-          if (btnText) btnText.textContent = 'Копировать';
+          ui.setText('qrConnectModal.copyPayloadText', 'Копировать');
         }, 2000);
       }
     } else {
@@ -302,30 +273,26 @@ export function setupModals() {
     qrPayloadInput.addEventListener('click', () => performCopyQrPayload());
   }
 
-  if (btnRefreshQr) {
-    btnRefreshQr.addEventListener('click', async () => {
-      const host = qrServerUrlInput ? qrServerUrlInput.value.trim() : null;
-      await openQrModal(host, true);
-      showToast('Сгенерирован новый токен сопряжения', 'refresh');
-    });
-  }
+  ui.on('qrConnectModal.refreshBtn', 'click', async () => {
+    const host = qrServerUrlInput ? qrServerUrlInput.value.trim() : null;
+    await openQrModal(host, true);
+    showToast('Сгенерирован новый токен сопряжения', 'refresh');
+  });
 
-  if (btnQrApplyHost && qrServerUrlInput) {
-    btnQrApplyHost.addEventListener('click', () => {
+  ui.on('qrConnectModal.applyHostBtn', 'click', () => {
+    if (qrServerUrlInput) {
       openQrModal(qrServerUrlInput.value.trim(), false);
-    });
-  }
-
-
+    }
+  });
 
   // Модальное окно подтверждения удаления трека
-  const deleteModal = document.getElementById('deleteTrackModal');
-  const btnCancelDelete = document.getElementById('btnCancelDeleteTrack');
-  const btnConfirmDelete = document.getElementById('btnConfirmDeleteTrack');
+  const deleteModal = ui.el('deleteTrackModal.root');
+  const btnCancelDelete = ui.el('deleteTrackModal.cancelBtn');
+  const btnConfirmDelete = ui.el('deleteTrackModal.confirmBtn');
 
   if (btnCancelDelete && deleteModal) {
     btnCancelDelete.addEventListener('click', () => {
-      deleteModal.classList.remove('active');
+      ui.closeModalElement(deleteModal);
       pendingTrackToDelete = null;
       onDeleteTrackCallback = null;
     });
@@ -335,7 +302,7 @@ export function setupModals() {
     btnConfirmDelete.addEventListener('click', async () => {
       if (!pendingTrackToDelete) return;
       const track = pendingTrackToDelete;
-      const fileCheckbox = document.getElementById('deleteTrackFileCheckbox');
+      const fileCheckbox = ui.el('deleteTrackModal.deleteFileCheckbox');
       const deleteFile = fileCheckbox ? fileCheckbox.checked : true;
 
       btnConfirmDelete.disabled = true;
@@ -343,7 +310,7 @@ export function setupModals() {
 
       try {
         await deleteTrack(track.id, deleteFile);
-        deleteModal.classList.remove('active');
+        ui.closeModalElement(deleteModal);
         showToast(`Трек «${track.artist} — ${track.title}» удален`, 'trash');
 
         // Очистка воспроизведения и очередей
@@ -368,34 +335,20 @@ export function setupModals() {
   }
 
   // Модальное окно ручной загрузки треков с компьютера
-  const btnUploadTracks = document.getElementById('btnUploadTracks');
-  const btnCloseUpload = document.getElementById('btnCloseUploadModal');
-  const btnCancelUpload = document.getElementById('btnCancelUpload');
-  const btnClearFiles = document.getElementById('btnClearSelectedFiles');
-  const uploadFilesList = document.getElementById('uploadFilesList');
-  const dropZone = document.getElementById('uploadDropZone');
-  const fileInput = document.getElementById('uploadFileInput');
-  const submitUploadBtn = document.getElementById('btnSubmitUpload');
+  const uploadFilesList = ui.el('uploadModal.filesList');
+  const dropZone = ui.el('uploadModal.dropZone');
+  const fileInput = ui.el('uploadModal.fileInput');
+  const submitUploadBtn = ui.el('uploadModal.submitBtn');
 
-  if (btnUploadTracks) {
-    btnUploadTracks.addEventListener('click', () => openUploadTracksModal());
-  }
+  ui.on('tracksView.uploadBtn', 'click', () => openUploadTracksModal());
+  ui.on('uploadModal.closeBtn', 'click', () => hideUploadTracksModal());
+  ui.on('uploadModal.cancelBtn', 'click', () => hideUploadTracksModal());
 
-  if (btnCloseUpload) {
-    btnCloseUpload.addEventListener('click', () => hideUploadTracksModal());
-  }
-
-  if (btnCancelUpload) {
-    btnCancelUpload.addEventListener('click', () => hideUploadTracksModal());
-  }
-
-  if (btnClearFiles) {
-    btnClearFiles.addEventListener('click', () => {
-      selectedUploadFiles = [];
-      if (fileInput) fileInput.value = '';
-      updateUploadModalUI();
-    });
-  }
+  ui.on('uploadModal.clearFilesBtn', 'click', () => {
+    selectedUploadFiles = [];
+    if (fileInput) fileInput.value = '';
+    updateUploadModalUI();
+  });
 
   if (uploadFilesList) {
     uploadFilesList.addEventListener('click', (e) => {
@@ -462,7 +415,7 @@ export function setupModals() {
     e.preventDefault();
   });
 
-  const tracksView = document.getElementById('viewTracks');
+  const tracksView = ui.el('tracksView.root');
   if (tracksView) {
     tracksView.addEventListener('drop', (e) => {
       if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
@@ -479,12 +432,12 @@ export function setupModals() {
       if (selectedUploadFiles.length === 0) return;
 
       const filesToUpload = [...selectedUploadFiles];
-      const progressSec = document.getElementById('uploadProgressSection');
-      const progressBar = document.getElementById('uploadProgressBar');
-      const progressPercent = document.getElementById('uploadProgressPercent');
-      const progressStatus = document.getElementById('uploadProgressStatus');
-      const errorEl = document.getElementById('uploadError');
-      const cancelBtn = document.getElementById('btnCancelUpload');
+      const progressSec = ui.el('uploadModal.progressSection');
+      const progressBar = ui.el('uploadModal.progressBar');
+      const progressPercent = ui.el('uploadModal.progressPercent');
+      const progressStatus = ui.el('uploadModal.progressStatus');
+      const errorEl = ui.el('uploadModal.error');
+      const cancelBtn = ui.el('uploadModal.cancelBtn');
 
       submitUploadBtn.disabled = true;
       if (cancelBtn) cancelBtn.disabled = true;
@@ -543,52 +496,33 @@ export function setupModals() {
   }
 
   // --- Настройка модального окна Sentinel Connect (Выбор устройств) ---
-  const btnConnect = document.getElementById('btnPlayerConnect');
-  const pillDevice = document.getElementById('playerDevicePill');
-  const btnCloseDevices = document.getElementById('btnCloseDevicesModal');
-  const modalDevices = document.getElementById('devicesModal');
-  const btnRefreshDevices = document.getElementById('btnRefreshDevicesList');
-  const localCard = document.getElementById('localDeviceCard');
-
-  if (btnConnect) {
-    btnConnect.addEventListener('click', () => openDevicesModal());
-  }
-  if (pillDevice) {
-    pillDevice.addEventListener('click', () => openDevicesModal());
-  }
-  if (btnCloseDevices && modalDevices) {
-    btnCloseDevices.addEventListener('click', () => hideDevicesModal());
+  const modalDevices = ui.el('devicesModal.root');
+  ui.on('player.connectBtn', 'click', () => openDevicesModal());
+  ui.on('player.devicePill', 'click', () => openDevicesModal());
+  ui.on('devicesModal.closeBtn', 'click', () => hideDevicesModal());
+  if (modalDevices) {
     modalDevices.addEventListener('click', (e) => {
       if (e.target === modalDevices) hideDevicesModal();
     });
   }
-  if (btnRefreshDevices) {
-    btnRefreshDevices.addEventListener('click', () => {
-      refreshDevicesHttp();
-      requestDevices();
-    });
-  }
-  if (localCard) {
-    localCard.addEventListener('click', () => {
-      selectPlaybackDevice(null);
-      hideDevicesModal();
-    });
-  }
+  ui.on('devicesModal.refreshBtn', 'click', () => {
+    refreshDevicesHttp();
+    requestDevices();
+  });
+  ui.on('devicesModal.localCard', 'click', () => {
+    selectPlaybackDevice(null);
+    hideDevicesModal();
+  });
 
-  const remoteDevicesList = document.getElementById('remoteDevicesList');
-  if (remoteDevicesList) {
-    remoteDevicesList.addEventListener('click', (e) => {
-      const card = e.target.closest('.device-card');
-      if (!card) return;
-      const devId = card.getAttribute('data-device-id');
-      if (!devId) return;
-      const targetDev = (state.availableDevices || []).find(d => d.id === devId);
-      if (targetDev) {
-        selectPlaybackDevice(targetDev);
-        hideDevicesModal();
-      }
-    });
-  }
+  ui.delegate('devicesModal.remoteList', '.device-card', 'click', (_e, card) => {
+    const devId = card.getAttribute('data-device-id');
+    if (!devId) return;
+    const targetDev = (state.availableDevices || []).find(d => d.id === devId);
+    if (targetDev) {
+      selectPlaybackDevice(targetDev);
+      hideDevicesModal();
+    }
+  });
 
   window.addEventListener('sentinel:devices-changed', (e) => {
     if (modalDevices && modalDevices.classList.contains('active')) {
@@ -609,29 +543,24 @@ export function showAuthModal(isRegister = false) {
 }
 
 export function hideAuthModal() {
-  const modal = document.getElementById('authModal');
-  if (modal) modal.classList.remove('active');
+  ui.closeModal('authModal.root');
 }
 
 export function showPlaylistModal() {
-  const modal = document.getElementById('playlistModal');
-  if (modal) {
-    modal.classList.add('active');
-    const input = document.getElementById('playlistTitleInput');
-    if (input) input.focus();
+  if (ui.openModal('playlistModal.root')) {
+    ui.el('playlistModal.titleInput')?.focus();
   }
 }
 window.showPlaylistModal = showPlaylistModal;
 
 export function hidePlaylistModal() {
-  const modal = document.getElementById('playlistModal');
-  if (modal) modal.classList.remove('active');
+  ui.closeModal('playlistModal.root');
 }
 
 export function openAddToPlaylistModal(track) {
   pendingTrackForPlaylist = track;
-  const modal = document.getElementById('addToPlaylistModal');
-  const listContainer = document.getElementById('addToPlaylistList');
+  const modal = ui.el('addToPlaylistModal.root');
+  const listContainer = ui.el('addToPlaylistModal.list');
 
   if (!modal || !listContainer) return;
 
@@ -647,7 +576,7 @@ export function openAddToPlaylistModal(track) {
 
       item.addEventListener('click', async () => {
         await addTrackToPlaylist(pl.id, track.id);
-        modal.classList.remove('active');
+        ui.closeModalElement(modal);
         showToast(`Добавлено в плейлист «${pl.title}»`);
         if (onPlaylistCreatedCallback) onPlaylistCreatedCallback();
       });
@@ -656,58 +585,49 @@ export function openAddToPlaylistModal(track) {
     });
   }
 
-  modal.classList.add('active');
+  ui.openModalElement(modal);
 }
 
 export function openDeleteTrackModal(track, onDeleted = null) {
   pendingTrackToDelete = track;
   onDeleteTrackCallback = onDeleted;
 
-  const modal = document.getElementById('deleteTrackModal');
-  const coverEl = document.getElementById('deleteTrackCover');
-  const titleEl = document.getElementById('deleteTrackTitle');
-  const artistEl = document.getElementById('deleteTrackArtist');
-  const checkbox = document.getElementById('deleteTrackFileCheckbox');
-
+  const modal = ui.el('deleteTrackModal.root');
+  const coverEl = ui.el('deleteTrackModal.cover');
   if (!modal) return;
 
   if (coverEl) coverEl.src = buildCoverUrl(track);
-  if (titleEl) titleEl.textContent = track.title || 'Без названия';
-  if (artistEl) artistEl.textContent = track.artist || 'Неизвестный исполнитель';
-  if (checkbox) checkbox.checked = true;
+  ui.setText('deleteTrackModal.title', track.title || 'Без названия');
+  ui.setText('deleteTrackModal.artist', track.artist || 'Неизвестный исполнитель');
+  ui.setValue('deleteTrackModal.deleteFileCheckbox', true);
 
-  modal.classList.add('active');
+  ui.openModalElement(modal);
 }
 
 export function hideDeleteTrackModal() {
-  const modal = document.getElementById('deleteTrackModal');
-  if (modal) modal.classList.remove('active');
+  ui.closeModal('deleteTrackModal.root');
   pendingTrackToDelete = null;
   onDeleteTrackCallback = null;
 }
 
 export function openUploadTracksModal(initialFiles = null) {
-  const modal = document.getElementById('uploadTracksModal');
+  const modal = ui.el('uploadModal.root');
   if (!modal) return;
 
-  const progressSec = document.getElementById('uploadProgressSection');
-  const progressBar = document.getElementById('uploadProgressBar');
-  const progressPercent = document.getElementById('uploadProgressPercent');
-  const progressStatus = document.getElementById('uploadProgressStatus');
-  const submitBtn = document.getElementById('btnSubmitUpload');
-  const cancelBtn = document.getElementById('btnCancelUpload');
-  const dropZone = document.getElementById('uploadDropZone');
-  const fileInput = document.getElementById('uploadFileInput');
+  const progressBar = ui.el('uploadModal.progressBar');
+  const submitBtn = ui.el('uploadModal.submitBtn');
+  const dropZone = ui.el('uploadModal.dropZone');
+  const fileInput = ui.el('uploadModal.fileInput');
 
-  if (progressSec) progressSec.style.display = 'none';
+  ui.hide('uploadModal.progressSection');
   if (progressBar) progressBar.style.width = '0%';
-  if (progressPercent) progressPercent.textContent = '0%';
-  if (progressStatus) progressStatus.textContent = 'Загрузка файлов...';
+  ui.setText('uploadModal.progressPercent', '0%');
+  ui.setText('uploadModal.progressStatus', 'Загрузка файлов...');
   if (submitBtn) {
     submitBtn.disabled = true;
     submitBtn.textContent = 'Начать загрузку';
   }
-  if (cancelBtn) cancelBtn.disabled = false;
+  ui.setDisabled('uploadModal.cancelBtn', false);
   if (dropZone) dropZone.style.pointerEvents = 'auto';
   if (fileInput) fileInput.value = '';
 
@@ -718,18 +638,17 @@ export function openUploadTracksModal(initialFiles = null) {
   }
 
   // Динамический рендеринг расширений плагинов
-  const uploadExtContainer = document.getElementById('uploadModalPluginExtensions');
+  const uploadExtContainer = ui.el('uploadModal.pluginExtensions');
   if (uploadExtContainer && window.Sentinel && window.Sentinel.ui) {
     uploadExtContainer.innerHTML = '';
     window.Sentinel.ui.renderExtensionPoints('upload:modal', uploadExtContainer);
   }
 
-  modal.classList.add('active');
+  ui.openModalElement(modal);
 }
 
 export function hideUploadTracksModal() {
-  const modal = document.getElementById('uploadTracksModal');
-  if (modal) modal.classList.remove('active');
+  ui.closeModal('uploadModal.root');
   selectedUploadFiles = [];
   updateUploadModalUI();
 }
@@ -755,13 +674,13 @@ export async function openQrModal(requestedHost = null, createNewSession = false
     return;
   }
 
-  const modal = document.getElementById('qrConnectModal');
-  const imgEl = document.getElementById('qrCodeImg');
-  const spinnerEl = document.getElementById('qrLoadingSpinner');
-  const errEl = document.getElementById('qrError');
-  const hostInput = document.getElementById('qrServerUrlInput');
-  const payloadInput = document.getElementById('qrPayloadInput');
-  const downloadBtn = document.getElementById('btnDownloadQr');
+  const modal = ui.el('qrConnectModal.root');
+  const imgEl = ui.el('qrConnectModal.qrImg');
+  const spinnerEl = ui.el('qrConnectModal.spinner');
+  const errEl = ui.el('qrConnectModal.error');
+  const hostInput = ui.el('qrConnectModal.serverUrlInput');
+  const payloadInput = ui.el('qrConnectModal.payloadInput');
+  const downloadBtn = ui.el('qrConnectModal.downloadBtn');
 
   if (!modal) return;
   modal.classList.add('active');
@@ -837,17 +756,13 @@ export async function openQrModal(requestedHost = null, createNewSession = false
 }
 
 export function hideQrModal() {
-  const modal = document.getElementById('qrConnectModal');
-  if (modal) modal.classList.remove('active');
+  ui.closeModal('qrConnectModal.root');
 }
 
-
-
-
 export function openDevicesModal() {
-  const modal = document.getElementById('devicesModal');
+  const modal = ui.el('devicesModal.root');
   if (!modal) return;
-  modal.classList.add('active');
+  ui.openModalElement(modal);
   renderDevicesListUI(state.availableDevices);
   refreshDevicesHttp();
   requestDevices();
@@ -855,19 +770,18 @@ export function openDevicesModal() {
 window.openDevicesModal = openDevicesModal;
 
 export function hideDevicesModal() {
-  const modal = document.getElementById('devicesModal');
-  if (modal) modal.classList.remove('active');
+  ui.closeModal('devicesModal.root');
 }
 window.hideDevicesModal = hideDevicesModal;
 
 export function renderDevicesListUI(devices) {
-  const container = document.getElementById('remoteDevicesList');
+  const container = ui.el('devicesModal.remoteList');
   if (!container) return;
 
   const currentSelectedId = state.selectedRemoteDevice ? state.selectedRemoteDevice.id : null;
-  const localCard = document.getElementById('localDeviceCard');
-  const localActiveBadge = document.getElementById('localDeviceActiveBadge');
-  const btnSelectLocal = document.getElementById('btnSelectLocalDevice');
+  const localCard = ui.el('devicesModal.localCard');
+  const localActiveBadge = ui.el('devicesModal.localActiveBadge');
+  const btnSelectLocal = ui.el('devicesModal.selectLocalBtn');
 
   if (localCard && localActiveBadge && btnSelectLocal) {
     const isLocalActive = !currentSelectedId;

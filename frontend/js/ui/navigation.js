@@ -1,10 +1,20 @@
 /**
- * Модуль навигации по разделам интерфейса и переключения экранов.
+ * Модуль навигации по разделам интерфейса и переключения экранов (через UI-фасад).
  */
 
-import { state, updateState } from '../core/state.js';
+import { updateState } from '../core/state.js';
+import { ui } from '../../facade/index.js';
 
 const pluginViews = new Map(); // viewId -> { containerId, onShow, onHide }
+
+const CORE_VIEW_FACADE_KEYS = Object.freeze({
+  main: 'mainView.root',
+  stream: 'streamView.root',
+  tracks: 'tracksView.root',
+  playlists: 'playlistsView.root',
+  duplicates: 'duplicatesView.root',
+  settings: 'settingsView.root'
+});
 
 export function registerPluginNavigation(viewId, containerId, hooks = {}) {
   pluginViews.set(viewId, { containerId, ...hooks });
@@ -14,23 +24,13 @@ export function switchView(viewName, shouldReload = true) {
   updateState('currentView', viewName);
 
   // Обновляем активный пункт в боковом меню
-  document.querySelectorAll('.nav-item').forEach(item => {
+  ui.all('app.navItems').forEach((item) => {
     item.classList.toggle('active', item.dataset.view === viewName);
   });
 
-  // Карта основных экранов ядра
-  const coreViewMap = {
-    main: 'viewMain',
-    stream: 'viewStream',
-    tracks: 'viewTracks',
-    playlists: 'viewPlaylists',
-    duplicates: 'viewDuplicates',
-    settings: 'viewSettings'
-  };
-
   // Скрываем все экраны ядра
-  Object.values(coreViewMap).forEach(v => {
-    const el = document.getElementById(v);
+  Object.values(CORE_VIEW_FACADE_KEYS).forEach((facadeKey) => {
+    const el = ui.el(facadeKey);
     if (el) el.style.setProperty('display', 'none', 'important');
   });
 
@@ -43,30 +43,29 @@ export function switchView(viewName, shouldReload = true) {
     }
   });
 
-  // Также скрываем любые кастомные экраны плагинов
-  document.querySelectorAll('.plugin-view-page').forEach(el => {
-    el.style.setProperty('display', 'none', 'important');
-  });
+  const contentArea = ui.el('app.contentArea');
+  if (contentArea) {
+    contentArea.querySelectorAll('.plugin-view-page').forEach((el) => {
+      el.style.setProperty('display', 'none', 'important');
+    });
+  }
 
-  let targetContainerId = coreViewMap[viewName];
+  let targetEl = CORE_VIEW_FACADE_KEYS[viewName] ? ui.el(CORE_VIEW_FACADE_KEYS[viewName]) : null;
   let pluginHook = null;
 
   if (pluginViews.has(viewName)) {
     pluginHook = pluginViews.get(viewName);
-    targetContainerId = pluginHook.containerId;
+    targetEl = document.getElementById(pluginHook.containerId);
   }
 
-  if (targetContainerId) {
-    const el = document.getElementById(targetContainerId);
-    if (el) {
-      // Гарантируем, что контейнер страницы плагина находится внутри рабочей области #contentArea
-      const contentArea = document.getElementById('contentArea') || document.querySelector('.content-scrollable');
-      if (contentArea && el.parentNode !== contentArea) {
-        contentArea.appendChild(el);
-      }
-      const displayVal = (el.id === 'viewStream' || el.classList.contains('view-stream-container')) ? 'flex' : 'block';
-      el.style.setProperty('display', displayVal, 'important');
+  if (targetEl) {
+    if (contentArea && targetEl.parentNode !== contentArea) {
+      contentArea.appendChild(targetEl);
     }
+    const displayVal = (targetEl.id === 'viewStream' || targetEl.classList.contains('view-stream-container'))
+      ? 'flex'
+      : 'block';
+    targetEl.style.setProperty('display', displayVal, 'important');
   }
 
   if (pluginHook && typeof pluginHook.onShow === 'function') {
@@ -80,7 +79,7 @@ export function switchView(viewName, shouldReload = true) {
 }
 
 export function setupNavigation() {
-  document.querySelectorAll('.nav-item').forEach(item => {
+  ui.all('app.navItems').forEach((item) => {
     item.addEventListener('click', (e) => {
       e.preventDefault();
       const view = item.dataset.view;
@@ -88,25 +87,11 @@ export function setupNavigation() {
     });
   });
 
-  // Кнопка логотипа ведет на Главное
-  const brand = document.querySelector('.brand-logo');
-  if (brand) {
-    brand.addEventListener('click', () => switchView('main'));
-  }
-
-  // Кнопка открытия/сворачивания караоке-текста из нижнего плеера
-  const btnLyrics = document.getElementById('btnPlayerLyrics');
-  if (btnLyrics) {
-    btnLyrics.addEventListener('click', () => {
-      window.dispatchEvent(new CustomEvent('lyrics:toggle'));
-    });
-  }
-
-  // Кнопка добавления плейлиста в сайдбаре
-  const btnAddPl = document.getElementById('btnAddPlaylist');
-  if (btnAddPl) {
-    btnAddPl.addEventListener('click', () => {
-      window.dispatchEvent(new CustomEvent('modal:new-playlist'));
-    });
-  }
+  ui.on('app.brandLogo', 'click', () => switchView('main'));
+  ui.on('player.lyricsBtn', 'click', () => {
+    window.dispatchEvent(new CustomEvent('lyrics:toggle'));
+  });
+  ui.on('app.addPlaylistBtn', 'click', () => {
+    window.dispatchEvent(new CustomEvent('modal:new-playlist'));
+  });
 }

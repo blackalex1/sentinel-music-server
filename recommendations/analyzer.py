@@ -2,25 +2,42 @@ import os
 import time
 import threading
 import concurrent.futures
-from typing import Dict, Any, Optional, Set, List
+from typing import Dict, Any, Optional, Set
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
-from sqlalchemy import func, or_, and_, not_, case
+from sqlalchemy import func, or_, case
 
 from database.models import Track
 from database.db import SessionLocal
+from database.mood import build_mood_conditions
 from database.vector_index import sync_track_embedding_vec
-from recommendations.embeddings import extract_audio_features, serialize_vector
+from recommendations.embeddings import (
+    extract_audio_features,
+    serialize_vector,
+    invalidate_centroid_cache,
+)
 from recommendations.loudness import measure_track_loudness
-from recommendations.mood import apply_mood_filter
+
+
+def _is_track_fully_analyzed(track: Track) -> bool:
+    """Проверяет полноту всех 6 анализируемых полей и отсутствие зафиксированной ошибки."""
+    return (
+        track.analysis_error is None
+        and track.bpm is not None
+        and track.energy is not None
+        and track.valence is not None
+        and track.danceability is not None
+        and track.loudness_lufs is not None
+        and bool(track.embedding_json)
+    )
 
 
 class LibraryAnalyzer:
     """
-    Фоновый воркер для психоакустического анализа фонотеки:
-    - Извлекает BPM, Energy, Valence, Danceability для всех треков
-    - Выполняет параллельный анализ с контролем пула воркеров (Zero Audio Stutter)
-    - Ведет учет статистики, прогресса и распределения по настроениям
+    Фоновый воркер для полнотрекового психоакустического анализа фонотеки:
+    - Извлекает BPM, Energy, Valence, Danceability, 16D-эмбеддинг и EBU R128 громкость
+    - Не подставляет фейковые заглушки при сбое: фиксирует ошибку в БД
+    - Выполняет параллельный анализ с безопасным перезапуском и инвалидацией кэша
     """
 
     def __init__(self, session_factory=SessionLocal):
@@ -28,6 +45,7 @@ class LibraryAnalyzer:
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
         self._lock = threading.RLock()
+        self._run_id: int = 0
         self._failed_track_ids: Set[int] = set()
         self._active_jobs: Dict[int, str] = {}
 
@@ -45,7 +63,11 @@ class LibraryAnalyzer:
         with self._lock:
             if self.is_running:
                 return False
+            self._run_id += 1
+            run_id = self._run_id
             self.is_running = True
+            self.analyzed_count = 0
+            self.errors_count = 0
             self._stop_event.clear()
             self._failed_track_ids.clear()
             self._active_jobs.clear()
@@ -57,9 +79,9 @@ class LibraryAnalyzer:
 
         self._thread = threading.Thread(
             target=self._worker_loop,
-            args=(batch_size,),
-            name="LibraryAnalyzerWorker",
-            daemon=True
+            args=(batch_size, run_id),
+            name=f"LibraryAnalyzerWorker-{run_id}",
+            daemon=True,
         )
         self._thread.start()
         print(f"[Analyzer] Фоновый анализ фонотеки запущен (воркеров: {self.max_workers})...")
@@ -70,66 +92,74 @@ class LibraryAnalyzer:
         self._stop_event.set()
         with self._lock:
             was_active = self.is_running or (self._thread is not None and self._thread.is_alive())
+            self._run_id += 1
             self.is_running = False
             self._active_jobs.clear()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=3.0)
+            thread = self._thread
             self._thread = None
+        if thread and thread.is_alive():
+            thread.join(timeout=3.0)
         if was_active:
             print("[Analyzer] Фоновый анализ остановлен.")
 
-    def _apply_audio_features(self, track: Track):
-        """Извлекает аудиохарактеристики и нормализацию громкости, гарантируя валидные значения."""
+    def _apply_audio_features(self, track: Track) -> bool:
+        """
+        Извлекает психоакустические признаки и EBU R128 громкость без скрытых заглушек.
+        Возвращает True, если все нужные поля заполнены валидно, и False при ошибке.
+        """
         file_path = track.file_path
-        features = None
-        loudness = None
+        if not file_path or not os.path.exists(file_path):
+            track.analysis_error = "missing_file"
+            return False
 
-        # 1. Музыкальные и психоакустические характеристики (BPM, Energy, Valence)
-        if track.bpm is None or track.energy is None or track.valence is None:
+        err_reason: Optional[str] = None
+        needs_features = (
+            track.bpm is None
+            or track.energy is None
+            or track.valence is None
+            or track.danceability is None
+            or not track.embedding_json
+        )
+        if needs_features:
             try:
-                if file_path and os.path.exists(file_path):
-                    features = extract_audio_features(file_path)
+                features = extract_audio_features(file_path)
+                track.apply_audio_features(features, serialize_vector(features["vector"]))
             except Exception as fe:
+                err_reason = f"features:{str(fe)[:160]}"
                 print(f"[Analyzer] Ошибка извлечения признаков {file_path}: {fe}")
 
-            if not features:
-                features = {
-                    "bpm": 120.0,
-                    "energy": 0.5,
-                    "valence": 0.5,
-                    "danceability": 0.5,
-                    "vector": [0.667, 0.5, 0.5, 0.5] + [0.0] * 12
-                }
-
-            track.apply_audio_features(features, serialize_vector(features["vector"]))
-
-        # 2. Нормализация громкости ITU-R BS.1770 / EBU R128 (LUFS, Gain, True Peak)
-        if track.loudness_lufs is None:
+        if track.loudness_lufs is None and err_reason is None:
             try:
-                if file_path and os.path.exists(file_path):
-                    loudness = measure_track_loudness(file_path)
+                loudness = measure_track_loudness(file_path)
+                if loudness:
+                    track.apply_loudness(
+                        loudness["loudness_lufs"],
+                        loudness["gain_db"],
+                        loudness["peak_db"],
+                    )
+                else:
+                    err_reason = "loudness_failed"
             except Exception as le:
+                err_reason = f"loudness:{str(le)[:160]}"
                 print(f"[Analyzer] Ошибка замера громкости {file_path}: {le}")
 
-            if loudness:
-                track.apply_loudness(
-                    loudness["loudness_lufs"],
-                    loudness["gain_db"],
-                    loudness["peak_db"],
-                )
-            else:
-                track.apply_loudness(-14.0, 0.0, -1.0)
+        if err_reason is not None:
+            track.analysis_error = err_reason
+            return False
 
-    def _process_single_track(self, track_id: int):
-        """Обрабатывает один трек с немедленной фиксацией в БД (Real-time Progress & Crash Resilience)."""
+        track.analysis_error = None
+        return True
+
+    def _process_single_track(self, track_id: int) -> bool:
+        """Обрабатывает один трек с немедленной фиксацией в БД."""
         if self._stop_event.is_set():
-            return
+            return False
 
         db: Session = self.session_factory()
         try:
             track = db.query(Track).filter(Track.id == track_id).first()
             if not track:
-                return
+                return False
 
             label = f"{track.artist} - {track.title}"
             with self._lock:
@@ -141,20 +171,27 @@ class LibraryAnalyzer:
                 db.rollback()
                 with self._lock:
                     self._active_jobs.pop(track_id, None)
-                return
+                return False
 
             db.flush()
-            sync_track_embedding_vec(db, track)
+            if track.embedding_json:
+                sync_track_embedding_vec(db, track)
             db.commit()
 
+            succeeded = _is_track_fully_analyzed(track)
             with self._lock:
-                self.analyzed_count += 1
+                if succeeded:
+                    self.analyzed_count += 1
+                else:
+                    self.errors_count += 1
+                    self._failed_track_ids.add(track_id)
                 self._active_jobs.pop(track_id, None)
+            return succeeded
         except StaleDataError:
-            # Трек был удален из БД во время фонового анализа (например, пользователем или при очистке)
             db.rollback()
             with self._lock:
                 self._active_jobs.pop(track_id, None)
+            return False
         except Exception as e:
             db.rollback()
             with self._lock:
@@ -162,37 +199,47 @@ class LibraryAnalyzer:
                 self._failed_track_ids.add(track_id)
                 self._active_jobs.pop(track_id, None)
             print(f"[Analyzer Error]: Не удалось зафиксировать трек #{track_id}: {e}")
+            return False
         finally:
             db.close()
 
-    def _worker_loop(self, batch_size: int):
+    def _worker_loop(self, batch_size: int, run_id: int):
         try:
             while not self._stop_event.is_set():
+                with self._lock:
+                    if self._run_id != run_id:
+                        break
+                    failed = set(self._failed_track_ids)
+
                 with self.session_factory() as db:
-                    query = db.query(Track.id).filter(or_(
-                        Track.bpm.is_(None),
-                        Track.energy.is_(None),
-                        Track.valence.is_(None),
-                        Track.loudness_lufs.is_(None),
-                        Track.embedding_json.is_(None),
-                    ))
-                    with self._lock:
-                        failed = set(self._failed_track_ids)
+                    query = db.query(Track.id).filter(
+                        Track.analysis_error.is_(None),
+                        or_(
+                            Track.bpm.is_(None),
+                            Track.energy.is_(None),
+                            Track.valence.is_(None),
+                            Track.danceability.is_(None),
+                            Track.loudness_lufs.is_(None),
+                            Track.embedding_json.is_(None),
+                        ),
+                    )
                     if failed:
                         query = query.filter(~Track.id.in_(failed))
 
                     track_ids = [row[0] for row in query.order_by(Track.id.asc()).limit(batch_size).all()]
 
                 if not track_ids:
+                    invalidate_centroid_cache()
                     with self._lock:
-                        self.is_running = False
-                        self.last_completed_at = time.time()
-                        self.current_track = None
-                        self._active_jobs.clear()
-                    print("[Analyzer] Все треки в фонотеке успешно проанализированы!")
+                        if self._run_id == run_id:
+                            self.is_running = False
+                            self.last_completed_at = time.time()
+                            self.current_track = None
+                            self._active_jobs.clear()
+                    print("[Analyzer] Анализ фонотеки завершен!")
                     break
 
-                # Параллельная обработка пакета треков
+                any_updated = False
                 with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as executor:
                     futures = {executor.submit(self._process_single_track, tid): tid for tid in track_ids}
                     for future in concurrent.futures.as_completed(futures):
@@ -200,18 +247,23 @@ class LibraryAnalyzer:
                             executor.shutdown(wait=False, cancel_futures=True)
                             break
                         try:
-                            future.result()
+                            if future.result():
+                                any_updated = True
                         except Exception as fe:
                             tid = futures[future]
                             print(f"[Analyzer Error]: Непредвиденная ошибка воркера для трека #{tid}: {fe}")
+
+                if any_updated:
+                    invalidate_centroid_cache()
 
                 self._stop_event.wait(0.01)
 
         finally:
             with self._lock:
-                self.is_running = False
-                self.current_track = None
-                self._active_jobs.clear()
+                if self._run_id == run_id:
+                    self.is_running = False
+                    self.current_track = None
+                    self._active_jobs.clear()
 
     def analyze_single_track(self, track_id: int, db: Session) -> Optional[Track]:
         """Анализирует один трек и сохраняет характеристики и громкость в БД."""
@@ -222,9 +274,12 @@ class LibraryAnalyzer:
         try:
             self._apply_audio_features(track)
             db.flush()
-            sync_track_embedding_vec(db, track)
+            if track.embedding_json:
+                sync_track_embedding_vec(db, track)
             db.commit()
             db.refresh(track)
+            if _is_track_fully_analyzed(track):
+                invalidate_centroid_cache()
             return track
         except StaleDataError:
             db.rollback()
@@ -234,41 +289,53 @@ class LibraryAnalyzer:
             print(f"[Analyzer] Ошибка при анализе трека #{track_id}: {e}")
             return None
 
+    def reset_analysis_metrics(self, db: Session) -> int:
+        """Сбрасывает рассчитанные психоакустические метрики, pgvector и статусы ошибок перед полным переанализом."""
+        from sqlalchemy import text
+        from database.vector_index import is_pgvector_active
+
+        updated = db.query(Track).update(
+            {
+                Track.bpm: None,
+                Track.energy: None,
+                Track.valence: None,
+                Track.danceability: None,
+                Track.embedding_json: None,
+                Track.loudness_lufs: None,
+                Track.gain_db: None,
+                Track.peak_db: None,
+                Track.analysis_error: None,
+            },
+            synchronize_session=False,
+        )
+        if is_pgvector_active(db):
+            db.execute(text("UPDATE tracks SET embedding_vec = NULL"))
+        db.commit()
+        invalidate_centroid_cache()
+        return int(updated or 0)
+
     def get_status(self, db: Session) -> Dict[str, Any]:
         """Возвращает актуальный статус анализа и распределение фонотеки по настроениям."""
-        energy_cond = or_(
-            Track.bpm >= 118.0,
-            Track.loudness_lufs >= -7.2,
-            and_(Track.bpm >= 100.0, Track.danceability >= 0.75)
-        )
-        chill_cond = and_(
-            func.coalesce(Track.loudness_lufs, -9.0) <= -7.5,
-            or_(
-                and_(Track.loudness_lufs <= -10.2, Track.bpm <= 115.0),
-                and_(Track.bpm <= 92.0, Track.danceability <= 0.60),
-                Track.energy <= 0.65
-            )
-        )
-        happy_cond = or_(
-            and_(Track.danceability >= 0.66, Track.bpm >= 100.0),
-            and_(Track.valence >= 0.52, Track.bpm >= 80.0)
-        )
-        sad_cond = and_(
-            not_(and_(Track.bpm >= 125.0, Track.danceability >= 0.70)),
-            or_(
-                and_(Track.valence <= 0.45, Track.bpm <= 118.0, func.coalesce(Track.loudness_lufs, -9.0) <= -7.0),
-                and_(Track.bpm <= 95.0, Track.danceability <= 0.65, Track.valence <= 0.50)
-            )
+        mood_conds = build_mood_conditions()
+        analyzed_cond = (
+            Track.analysis_error.is_(None)
+            & Track.bpm.is_not(None)
+            & Track.energy.is_not(None)
+            & Track.valence.is_not(None)
+            & Track.danceability.is_not(None)
+            & Track.loudness_lufs.is_not(None)
+            & Track.embedding_json.is_not(None)
         )
 
         row = (
             db.query(
                 func.count(Track.id).label("total"),
-                func.count(case(((Track.bpm.is_not(None)) & (Track.energy.is_not(None)) & (Track.loudness_lufs.is_not(None)), Track.id))).label("analyzed"),
-                func.count(case((energy_cond, Track.id))).label("energy"),
-                func.count(case((chill_cond, Track.id))).label("chill"),
-                func.count(case((happy_cond, Track.id))).label("happy"),
-                func.count(case((sad_cond, Track.id))).label("sad")
+                func.count(case((analyzed_cond, Track.id))).label("analyzed"),
+                func.count(case((Track.analysis_error.is_not(None), Track.id))).label("db_errors"),
+                func.count(case((mood_conds["energy"], Track.id))).label("energy"),
+                func.count(case((mood_conds["chill"], Track.id))).label("chill"),
+                func.count(case((mood_conds["happy"], Track.id))).label("happy"),
+                func.count(case((mood_conds["sad"], Track.id))).label("sad"),
             )
             .filter(Track.is_discovery == False)
             .first()
@@ -276,6 +343,7 @@ class LibraryAnalyzer:
 
         total = row.total if row else 0
         analyzed = row.analyzed if row else 0
+        db_errors = row.db_errors if row else 0
         unanalyzed = max(0, total - analyzed)
         energy_count = row.energy if row else 0
         chill_count = row.chill if row else 0
@@ -286,7 +354,7 @@ class LibraryAnalyzer:
             running = self.is_running
             current = self.current_track
             active_jobs = list(self._active_jobs.values())
-            errors = self.errors_count
+            errors = max(self.errors_count, int(db_errors))
             workers = self.max_workers if running else 0
 
         progress_pct = round((analyzed / total * 100.0), 1) if total > 0 else 100.0
@@ -305,10 +373,9 @@ class LibraryAnalyzer:
                 "energy": energy_count,
                 "chill": chill_count,
                 "happy": happy_count,
-                "sad": sad_count
-            }
+                "sad": sad_count,
+            },
         }
 
 
-# Глобальный инстанс анализатора
-library_analyzer = LibraryAnalyzer()
+library_analyzer = LibraryAnalyzer(session_factory=SessionLocal)

@@ -20,162 +20,166 @@ def _escape_like(val: str) -> str:
     return (val or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _normalize_mood_key(mood: Optional[str]) -> str:
+    if not mood or mood in ("default", "all"):
+        return "default"
+    return str(mood).strip().lower()
+
+
+def _is_track_in_library(db: Session, artist: str, title: str) -> bool:
+    """Точная нормализованная проверка наличия трека в фонотеке без ложных подстрочных срабатываний."""
+    a_norm = (artist or "").strip().lower()
+    t_norm = (title or "").strip().lower()
+    if not a_norm or not t_norm:
+        return False
+    return (
+        db.query(Track.id)
+        .filter(
+            func.lower(func.trim(Track.artist)) == a_norm,
+            func.lower(func.trim(Track.title)) == t_norm,
+        )
+        .first()
+        is not None
+    )
+
+
 class DiscoveryEngine:
     """
     Движок умных открытий («Новая музыка»):
     - Анализирует музыкальное ядро пользователя (лайки, история, топовые исполнители фонотеки)
-    - Находит похожих артистов и их главные хиты через глобальный музыкальный граф
-    - Исключает треки, которые уже скачаны в локальную библиотеку
-    - Предоставляет поток новых треков с настраиваемой частотой
+    - Разделяет кэш открытий строго по ключу (user_id, mood)
+    - Исключает треки, уже присутствующие в локальной библиотеке, и невоспроизводимые заглушки
     """
 
     def __init__(self):
         self._cache_candidates: List[Dict[str, Any]] = []
         self._last_refresh_ts = 0.0
-        self._user_caches: Dict[int, List[Dict[str, Any]]] = {}
-        self._user_refresh_ts: Dict[int, float] = {}
-        self._user_refreshing: set[int] = set()
+        self._user_caches: Dict[Tuple[Optional[int], str], List[Dict[str, Any]]] = {}
+        self._user_refresh_ts: Dict[Tuple[Optional[int], str], float] = {}
+        self._user_refreshing: set[Tuple[Optional[int], str]] = set()
+        self._inflight_locks: Dict[Tuple[Optional[int], str], threading.Lock] = {}
+        self._synth_counter = 0
         self._cache_ttl = 1800  # 30 минут
         self._lock = threading.RLock()
-        self._is_refreshing = False
+        self._http = requests.Session()
+        self._http.headers.update({"User-Agent": "SentinelMusic/2.0"})
 
-    def get_cached_candidates_snapshot(self, limit: int = 15, user_id: Optional[int] = None) -> Tuple[int, List[Dict[str, Any]]]:
-        """Возвращает общее число закэшированных кандидатов и их срез для API."""
+    def _next_candidate_id(self) -> int:
         with self._lock:
-            pool = self._user_caches.get(user_id) if user_id is not None else self._cache_candidates
-            if not pool and user_id is not None:
-                pool = self._cache_candidates
+            self._synth_counter += 1
+            return -(1000 + self._synth_counter)
+
+    def _get_fetch_lock(self, key: Tuple[Optional[int], str]) -> threading.Lock:
+        with self._lock:
+            lock = self._inflight_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._inflight_locks[key] = lock
+            return lock
+
+    def get_cached_candidates_snapshot(
+        self,
+        limit: int = 15,
+        user_id: Optional[int] = None,
+        mood: Optional[str] = None,
+    ) -> Tuple[int, List[Dict[str, Any]]]:
+        """Возвращает общее число закэшированных кандидатов и их срез для API."""
+        m_key = _normalize_mood_key(mood)
+        with self._lock:
+            pool = self._user_caches.get((user_id, m_key))
+            if not pool and m_key == "default" and user_id is not None:
+                pool = self._user_caches.get((None, "default"), self._cache_candidates)
+            pool = pool or []
             return len(pool), list(pool[:limit])
 
-    def set_cached_candidates(self, candidates: List[Dict[str, Any]], user_id: Optional[int] = None) -> None:
-        """Обновляет кэш сетевых кандидатов."""
+    def set_cached_candidates(
+        self,
+        candidates: List[Dict[str, Any]],
+        user_id: Optional[int] = None,
+        mood: Optional[str] = None,
+    ) -> None:
+        """Обновляет кэш сетевых кандидатов для (user_id, mood)."""
+        m_key = _normalize_mood_key(mood)
+        c_copy = list(candidates)
         with self._lock:
-            if user_id is not None:
-                self._user_caches[user_id] = list(candidates)
-                self._user_refresh_ts[user_id] = time.time()
-            else:
-                self._cache_candidates = list(candidates)
-                self._last_refresh_ts = time.time()
+            self._user_caches[(user_id, m_key)] = c_copy
+            self._user_refresh_ts[(user_id, m_key)] = time.time()
+            if user_id is None and m_key == "default":
+                self._cache_candidates = c_copy
+                self._last_refresh_ts = self._user_refresh_ts[(user_id, m_key)]
 
     def get_seed_artists(self, db: Session, limit: int = 5, mood: Optional[str] = None, user_id: Optional[int] = None) -> List[str]:
-        """Определяет ключевых исполнителей вкусового профиля пользователя с учетом настроения и изоляции user_id."""
-        seeds = []
+        """Определяет ключевых исполнителей вкусового профиля с соблюдением mood и изоляции user_id."""
+        seeds: List[str] = []
         active_mood = mood if (mood and mood not in ("default", "all")) else None
 
         disliked_sub = db.query(UserReaction.track_id).filter(UserReaction.is_disliked == True)
         if user_id is not None:
-            disliked_sub = disliked_sub.filter(UserReaction.user_id == user_id)
+            disliked_sub = disliked_sub.filter(or_(UserReaction.user_id == user_id, UserReaction.user_id.is_(None)))
+        else:
+            disliked_sub = disliked_sub.filter(UserReaction.user_id.is_(None))
 
-        # 1. Сначала проверяем лайки пользователя (с фильтром настроения, если задано)
+        # 1. Сначала лайкнутые треки (строго внутри active_mood при его наличии)
+        liked_q = (
+            db.query(Track.artist)
+            .join(UserReaction, UserReaction.track_id == Track.id)
+            .filter(UserReaction.is_liked == True, ~Track.id.in_(disliked_sub))
+        )
+        if user_id is not None:
+            liked_q = liked_q.filter(or_(UserReaction.user_id == user_id, UserReaction.user_id.is_(None)))
+        else:
+            liked_q = liked_q.filter(UserReaction.user_id.is_(None))
         if active_mood:
-            liked_mood_q = (
-                db.query(Track.artist)
-                .join(UserReaction, UserReaction.track_id == Track.id)
-                .filter(UserReaction.is_liked == True)
-            )
-            if user_id is not None:
-                liked_mood_q = liked_mood_q.filter(
-                    or_(UserReaction.user_id == user_id, UserReaction.user_id.is_(None)),
-                    ~Track.id.in_(disliked_sub),
-                )
-            liked_mood_artists = (
-                apply_mood_filter(liked_mood_q, active_mood)
-                .group_by(Track.artist)
-                .order_by(func.count(Track.id).desc())
-                .limit(limit)
-                .all()
-            )
-            seeds = [a[0] for a in liked_mood_artists if a[0]]
+            liked_q = apply_mood_filter(liked_q, active_mood)
 
+        liked_artists = (
+            liked_q
+            .group_by(Track.artist)
+            .order_by(func.count(Track.id).desc())
+            .limit(limit)
+            .all()
+        )
+        for a in liked_artists:
+            if a[0] and a[0] not in seeds:
+                seeds.append(a[0])
+
+        # 2. Добираем из истории прослушиваний с соблюдением того же настроения
         if len(seeds) < limit:
-            liked_q = (
-                db.query(Track.artist)
-                .join(UserReaction, UserReaction.track_id == Track.id)
-                .filter(UserReaction.is_liked == True)
-            )
+            hist_q = db.query(Track.artist).join(PlayHistory, PlayHistory.track_id == Track.id).filter(~Track.id.in_(disliked_sub))
             if user_id is not None:
-                liked_q = liked_q.filter(
-                    or_(UserReaction.user_id == user_id, UserReaction.user_id.is_(None)),
-                    ~Track.id.in_(disliked_sub),
-                )
-            liked_artists = (
-                liked_q
-                .group_by(Track.artist)
-                .order_by(func.count(Track.id).desc())
-                .limit(limit)
-                .all()
-            )
-            for a in liked_artists:
-                if a[0] and a[0] not in seeds:
-                    seeds.append(a[0])
-
-        if len(seeds) >= 3:
-            return seeds[:limit]
-
-        # 2. Если лайков мало, проверяем историю прослушиваний
-        if active_mood and len(seeds) < limit:
-            history_mood_q = (
-                db.query(Track.artist)
-                .join(PlayHistory, PlayHistory.track_id == Track.id)
-            )
-            if user_id is not None:
-                history_mood_q = history_mood_q.filter(or_(PlayHistory.user_id == user_id, PlayHistory.user_id.is_(None)))
-            history_mood_artists = (
-                apply_mood_filter(history_mood_q, active_mood)
+                hist_q = hist_q.filter(or_(PlayHistory.user_id == user_id, PlayHistory.user_id.is_(None)))
+            else:
+                hist_q = hist_q.filter(PlayHistory.user_id.is_(None))
+            if active_mood:
+                hist_q = apply_mood_filter(hist_q, active_mood)
+            hist_artists = (
+                hist_q
                 .group_by(Track.artist)
                 .order_by(func.count(PlayHistory.id).desc())
                 .limit(limit)
                 .all()
             )
-            for a in history_mood_artists:
+            for a in hist_artists:
                 if a[0] and a[0] not in seeds:
                     seeds.append(a[0])
 
+        # 3. Топ исполнители библиотеки внутри того же настроения
         if len(seeds) < limit:
-            history_q = db.query(Track.artist).join(PlayHistory, PlayHistory.track_id == Track.id)
-            if user_id is not None:
-                history_q = history_q.filter(or_(PlayHistory.user_id == user_id, PlayHistory.user_id.is_(None)))
-            history_artists = (
-                history_q
-                .group_by(Track.artist)
-                .order_by(func.count(PlayHistory.id).desc())
-                .limit(limit)
-                .all()
-            )
-            for a in history_artists:
-                if a[0] and a[0] not in seeds:
-                    seeds.append(a[0])
-
-        if len(seeds) >= 3:
-            return seeds[:limit]
-
-        # 3. Базовый фоллбэк: артисты с наибольшим числом треков в библиотеке
-        if active_mood and len(seeds) < limit:
-            top_library_mood_q = apply_mood_filter(db.query(Track.artist).filter(Track.is_discovery == False), active_mood)
-            top_library_mood = (
-                top_library_mood_q
+            lib_q = db.query(Track.artist).filter(Track.is_discovery == False, ~Track.id.in_(disliked_sub))
+            if active_mood:
+                lib_q = apply_mood_filter(lib_q, active_mood)
+            lib_artists = (
+                lib_q
                 .group_by(Track.artist)
                 .order_by(func.count(Track.id).desc())
                 .limit(limit)
                 .all()
             )
-            for a in top_library_mood:
+            for a in lib_artists:
                 if a[0] and a[0] not in seeds:
                     seeds.append(a[0])
 
-        if len(seeds) < limit:
-            top_library = (
-                db.query(Track.artist)
-                .filter(Track.is_discovery == False)
-                .group_by(Track.artist)
-                .order_by(func.count(Track.id).desc())
-                .limit(limit)
-                .all()
-            )
-            for a in top_library:
-                if a[0] and a[0] not in seeds:
-                    seeds.append(a[0])
-
+        # 4. Эталонные сиды настроения, только если в локальной базе вообще нет артистов
         if not seeds:
             mood_defaults = {
                 "energy": ["The Prodigy", "Metallica", "Skrillex", "AC/DC", "Linkin Park"],
@@ -194,19 +198,21 @@ class DiscoveryEngine:
 
         disliked_sub = db.query(UserReaction.track_id).filter(UserReaction.is_disliked == True)
         if user_id is not None:
-            disliked_sub = disliked_sub.filter(UserReaction.user_id == user_id)
+            disliked_sub = disliked_sub.filter(or_(UserReaction.user_id == user_id, UserReaction.user_id.is_(None)))
+        else:
+            disliked_sub = disliked_sub.filter(UserReaction.user_id.is_(None))
 
-        # 1. Лайкнутые треки
+        # 1. Лайкнутые треки (сначала с явным user_id, иначе авто-лайки)
         liked_q = (
             db.query(Track.artist, Track.title)
             .join(UserReaction, UserReaction.track_id == Track.id)
-            .filter(UserReaction.is_liked == True)
+            .filter(UserReaction.is_liked == True, ~Track.id.in_(disliked_sub))
         )
         if user_id is not None:
-            liked_q = liked_q.filter(
-                or_(UserReaction.user_id == user_id, UserReaction.user_id.is_(None)),
-                ~Track.id.in_(disliked_sub),
-            )
+            liked_q = liked_q.filter(or_(UserReaction.user_id == user_id, UserReaction.user_id.is_(None)))
+            liked_q = liked_q.order_by(UserReaction.user_id.is_(None).asc())
+        else:
+            liked_q = liked_q.filter(UserReaction.user_id.is_(None))
         if active_mood:
             liked_q = apply_mood_filter(liked_q, active_mood)
         liked_tracks = liked_q.limit(limit).all()
@@ -272,15 +278,7 @@ class DiscoveryEngine:
                     if key in seen_keys:
                         continue
 
-                    existing = (
-                        db.query(Track.id)
-                        .filter(
-                            Track.artist.ilike(f"%{_escape_like(c_art)}%", escape="\\"),
-                            Track.title.ilike(f"%{_escape_like(c_tit)}%", escape="\\"),
-                        )
-                        .first()
-                    )
-                    if existing:
+                    if _is_track_in_library(db, c_art, c_tit):
                         continue
 
                     seen_keys.add(key)
@@ -291,7 +289,7 @@ class DiscoveryEngine:
 
                     try:
                         q_str = urllib.parse.quote(f"{c_art} {c_tit}")
-                        s_resp = requests.get(f"{api_base}/search?q={q_str}&limit=1", headers=headers, timeout=3.0)
+                        s_resp = self._http.get(f"{api_base}/search?q={q_str}&limit=1", headers=headers, timeout=3.0)
                         if s_resp.status_code == 200:
                             s_data = s_resp.json().get("data", [])
                             if s_data:
@@ -303,9 +301,13 @@ class DiscoveryEngine:
                     except Exception as e:
                         logger.debug(f"[Discovery] Ошибка обогащения превью для {c_art} - {c_tit}: {e}")
 
+                    # Не добавляем мертвые невоспроизводимые карточки без preview_url
+                    if not preview_url:
+                        continue
+
                     reason = f"Ассоциация с «{seed_tit}» (схожесть {int(c_match * 100)}%)"
                     candidate = {
-                        "id": -(1000 + len(new_candidates) + 1),
+                        "id": self._next_candidate_id(),
                         "title": c_tit,
                         "artist": c_art,
                         "album": album_title,
@@ -332,7 +334,7 @@ class DiscoveryEngine:
                 try:
                     q = urllib.parse.quote(seed)
                     url = f"{api_base}/search/artist?q={q}"
-                    resp = requests.get(url, headers=headers, timeout=4)
+                    resp = self._http.get(url, headers=headers, timeout=4)
                     if resp.status_code != 200:
                         continue
                     data = resp.json()
@@ -347,7 +349,7 @@ class DiscoveryEngine:
                     seed_name = chosen["name"]
 
                     rel_url = f"{api_base}/artist/{artist_id}/related"
-                    resp_rel = requests.get(rel_url, headers=headers, timeout=4)
+                    resp_rel = self._http.get(rel_url, headers=headers, timeout=4)
                     if resp_rel.status_code != 200:
                         continue
                     rel_data = resp_rel.json()
@@ -362,7 +364,7 @@ class DiscoveryEngine:
                             continue
 
                         top_url = f"{api_base}/artist/{rel_id}/top?limit=5"
-                        resp_top = requests.get(top_url, headers=headers, timeout=4)
+                        resp_top = self._http.get(top_url, headers=headers, timeout=4)
                         if resp_top.status_code != 200:
                             continue
                         top_data = resp_top.json()
@@ -377,21 +379,13 @@ class DiscoveryEngine:
                             if key in seen_keys:
                                 continue
 
-                            existing = (
-                                db.query(Track.id)
-                                .filter(
-                                    Track.artist.ilike(f"%{_escape_like(rel_name)}%", escape="\\"),
-                                    Track.title.ilike(f"%{_escape_like(track_title)}%", escape="\\"),
-                                )
-                                .first()
-                            )
-                            if existing:
+                            if _is_track_in_library(db, rel_name, track_title):
                                 continue
 
                             seen_keys.add(key)
                             reason = f"Похоже на {seed_name}" if rel_name != seed_name else f"Открытие от {seed_name}"
                             candidate = {
-                                "id": -(1000 + len(new_candidates) + 1),
+                                "id": self._next_candidate_id(),
                                 "title": track_title,
                                 "artist": rel_name,
                                 "album": item.get("album", {}).get("title", "Discovery Single"),
@@ -414,48 +408,36 @@ class DiscoveryEngine:
 
         return new_candidates
 
-    def refresh_cache_in_background(self, db_factory, user_id: Optional[int] = None):
-        """Фоновое обновление пула открытий без блокировки воспроизведения."""
+    def refresh_cache_in_background(self, db_factory, user_id: Optional[int] = None, mood: Optional[str] = None):
+        """Фоновое обновление пула открытий для конкретного (user_id, mood) без блокировки воспроизведения."""
+        m_key = _normalize_mood_key(mood)
+        cache_key = (user_id, m_key)
         with self._lock:
-            if user_id is not None:
-                if user_id in self._user_refreshing:
-                    return
-                self._user_refreshing.add(user_id)
-            else:
-                if self._is_refreshing:
-                    return
-                self._is_refreshing = True
+            if cache_key in self._user_refreshing:
+                return
+            self._user_refreshing.add(cache_key)
 
         def _run():
             try:
                 db = db_factory()
                 try:
-                    seeds = self.get_seed_artists(db, user_id=user_id)
-                    seed_tracks = self.get_seed_tracks(db, limit=4, user_id=user_id)
+                    seeds = self.get_seed_artists(db, mood=m_key, user_id=user_id)
+                    seed_tracks = self.get_seed_tracks(db, limit=4, mood=m_key, user_id=user_id)
                     try:
                         candidates = self._fetch_candidates_from_network(seeds, db, seed_tracks=seed_tracks)
                     except TypeError:
                         candidates = self._fetch_candidates_from_network(seeds, db)
-                    with self._lock:
-                        if candidates:
-                            if user_id is not None:
-                                self._user_caches[user_id] = candidates
-                                self._user_refresh_ts[user_id] = time.time()
-                            else:
-                                self._cache_candidates = candidates
-                                self._last_refresh_ts = time.time()
+                    if candidates:
+                        self.set_cached_candidates(candidates, user_id=user_id, mood=m_key)
                 finally:
                     db.close()
             except Exception as e:
-                logger.warning(f"[Discovery] Ошибка обновления пула: {e}")
+                logger.warning(f"[Discovery] Ошибка обновления пула ({cache_key}): {e}")
             finally:
                 with self._lock:
-                    if user_id is not None:
-                        self._user_refreshing.discard(user_id)
-                    else:
-                        self._is_refreshing = False
+                    self._user_refreshing.discard(cache_key)
 
-        t = threading.Thread(target=_run, daemon=True, name=f"DiscoveryRefresher_{user_id or 'global'}")
+        t = threading.Thread(target=_run, daemon=True, name=f"DiscoveryRefresher_{user_id or 'global'}_{m_key}")
         t.start()
 
     def get_discovery_candidate(
@@ -466,12 +448,13 @@ class DiscoveryEngine:
         allow_preview_fallback: bool = True,
         only_network: bool = False,
         user_id: Optional[int] = None,
+        recent_track_ids: Optional[List[int]] = None,
     ) -> Optional[Dict[str, Any]]:
         """
-        Возвращает один трек-открытие (с изоляцией по user_id):
+        Возвращает один трек-открытие с изоляцией по (user_id, mood):
         1. Сначала отдает треки-кандидаты из внешнего музыкального графа и коллаборативного пула.
         2. При only_network=True гарантирует, что трек НИКОГДА не будет взят из локальной фонотеки.
-        3. Если only_network=False и сеть недоступна, может вернуть непрослушанный трек из фонотеки.
+        3. Если only_network=False и сеть недоступна, может вернуть непрослушанный трек из фонотеки в рамках mood.
         """
         has_ingestion = True
         try:
@@ -480,55 +463,55 @@ class DiscoveryEngine:
         except Exception:
             has_ingestion = True
 
+        m_key = _normalize_mood_key(mood)
+        cache_key = (user_id, m_key)
         now = time.time()
         with self._lock:
-            cache_pool = self._user_caches.get(user_id, []) if user_id is not None else self._cache_candidates
-            refresh_ts = self._user_refresh_ts.get(user_id, 0.0) if user_id is not None else self._last_refresh_ts
+            cache_pool = self._user_caches.get(cache_key)
+            if not cache_pool and user_id is not None and m_key == "default":
+                # Обратная совместимость со старыми тестами, заполняющими (None, "default")
+                cache_pool = self._user_caches.get((None, "default"), self._cache_candidates)
+                if cache_pool:
+                    cache_key = (None, "default")
+            refresh_ts = self._user_refresh_ts.get(cache_key, 0.0)
             cache_empty = not cache_pool
             need_bg_refresh = (not cache_empty) and (now - refresh_ts > self._cache_ttl) and bool(session_factory)
 
         if cache_empty:
-            seeds = self.get_seed_artists(db, mood=mood, user_id=user_id)
-            seed_tracks = self.get_seed_tracks(db, limit=4, mood=mood, user_id=user_id)
-            try:
-                fetched = self._fetch_candidates_from_network(seeds, db, seed_tracks=seed_tracks)
-            except TypeError:
-                fetched = self._fetch_candidates_from_network(seeds, db)
-            with self._lock:
-                if user_id is not None:
-                    cur_u = self._user_caches.setdefault(user_id, [])
-                    if not cur_u:
-                        self._user_caches[user_id] = list(fetched)
-                    elif fetched:
-                        cur_u.extend(fetched)
-                    self._user_refresh_ts[user_id] = time.time()
-                else:
-                    if not self._cache_candidates:
-                        self._cache_candidates = fetched
-                    elif fetched:
-                        self._cache_candidates.extend(fetched)
-                    self._last_refresh_ts = time.time()
+            fetch_lock = self._get_fetch_lock((user_id, m_key))
+            with fetch_lock:
+                with self._lock:
+                    still_empty = not self._user_caches.get((user_id, m_key))
+                if still_empty:
+                    seeds = self.get_seed_artists(db, mood=m_key, user_id=user_id)
+                    seed_tracks = self.get_seed_tracks(db, limit=4, mood=m_key, user_id=user_id)
+                    try:
+                        fetched = self._fetch_candidates_from_network(seeds, db, seed_tracks=seed_tracks)
+                    except TypeError:
+                        fetched = self._fetch_candidates_from_network(seeds, db)
+                    with self._lock:
+                        cur_u = self._user_caches.setdefault((user_id, m_key), [])
+                        if not cur_u:
+                            self._user_caches[(user_id, m_key)] = list(fetched)
+                        elif fetched:
+                            cur_u.extend(fetched)
+                        self._user_refresh_ts[(user_id, m_key)] = time.time()
+                    cache_key = (user_id, m_key)
         elif need_bg_refresh:
-            self.refresh_cache_in_background(session_factory, user_id=user_id)
+            self.refresh_cache_in_background(session_factory, user_id=user_id, mood=m_key)
 
-        # 1. Извлекаем кандидата из сети
+        # 1. Извлекаем воспроизводимого кандидата из сети
         while True:
             with self._lock:
-                pool = self._user_caches.get(user_id) if user_id is not None else self._cache_candidates
+                pool = self._user_caches.get(cache_key)
                 if not pool:
                     break
                 cand = dict(pool.pop(0))
 
-            # Проверяем, чтобы трека не было в локальной фонотеке
-            existing = (
-                db.query(Track.id)
-                .filter(
-                    Track.artist.ilike(f"%{_escape_like(cand.get('artist', ''))}%", escape="\\"),
-                    Track.title.ilike(f"%{_escape_like(cand.get('title', ''))}%", escape="\\"),
-                )
-                .first()
-            )
-            if not existing:
+            if not (cand.get("preview_url") or cand.get("file_path")):
+                continue
+
+            if not _is_track_in_library(db, cand.get("artist", ""), cand.get("title", "")):
                 cand["is_preview"] = True
                 reason_base = cand.get("discovery_reason", "Новая музыка")
                 if not has_ingestion:
@@ -537,14 +520,15 @@ class DiscoveryEngine:
                     cand["discovery_reason"] = f"30с демо (пока буфер загружается) • {reason_base}"
                 return cand
 
-        # Если запрошены строго треки из интернета (например, 100% новое) — никогда не берем треки из медиатеки!
         if only_network:
             return None
 
-        # Фоллбэк (только если не строгий режим): выбираем неслушанный конкретным пользователем трек из локальной фонотеки
+        # Фоллбэк (только если не строгий сетевой режим): неслушанный трек фонотеки в том же mood
         disliked_sub = db.query(UserReaction.track_id).filter(UserReaction.is_disliked == True)
         if user_id is not None:
-            disliked_sub = disliked_sub.filter(UserReaction.user_id == user_id)
+            disliked_sub = disliked_sub.filter(or_(UserReaction.user_id == user_id, UserReaction.user_id.is_(None)))
+        else:
+            disliked_sub = disliked_sub.filter(UserReaction.user_id.is_(None))
 
         history_join_cond = PlayHistory.track_id == Track.id
         if user_id is not None:
@@ -555,20 +539,22 @@ class DiscoveryEngine:
             .outerjoin(PlayHistory, history_join_cond)
             .filter(PlayHistory.id.is_(None), Track.is_discovery == False, ~Track.id.in_(disliked_sub))
         )
+        if recent_track_ids:
+            query = query.filter(~Track.id.in_(set(recent_track_ids)))
 
         query = apply_mood_filter(query, mood)
-
         unplayed_local = query.order_by(func.random()).first()
 
-        # Фоллбэк: любой неслушанный трек без фильтра настроения
-        if not unplayed_local:
-            unplayed_local = (
+        # Без активного настроения можно взять любой неслушанный трек; с активным mood чужое настроение не смешиваем
+        if not unplayed_local and m_key == "default":
+            fb_q = (
                 db.query(Track)
                 .outerjoin(PlayHistory, history_join_cond)
                 .filter(PlayHistory.id.is_(None), Track.is_discovery == False, ~Track.id.in_(disliked_sub))
-                .order_by(func.random())
-                .first()
             )
+            if recent_track_ids:
+                fb_q = fb_q.filter(~Track.id.in_(set(recent_track_ids)))
+            unplayed_local = fb_q.order_by(func.random()).first()
 
         if unplayed_local:
             return {

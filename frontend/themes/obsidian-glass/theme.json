@@ -1,0 +1,34 @@
+{
+  "id": "obsidian-glass",
+  "name": "Obsidian Glass",
+  "badge": "По умолчанию",
+  "description": "Глубокий графитовый фон, сетка, стеклянные слои и индиго-акцент",
+  "isDark": true,
+  "swatches": ["#0c0d11", "#5e6ad2", "#38bdf8"],
+  "mode": "builtin",
+  "replaceDefaultStyles": false,
+  "stylesheets": [
+    "themes/obsidian-glass/css/variables.css",
+    "themes/obsidian-glass/css/layout.css",
+    "themes/obsidian-glass/css/header.css",
+    "themes/obsidian-glass/css/sidebar.css",
+    "themes/obsidian-glass/css/stream.css",
+    "themes/obsidian-glass/css/tracklist.css",
+    "themes/obsidian-glass/css/player.css",
+    "themes/obsidian-glass/css/lyrics.css",
+    "themes/obsidian-glass/css/queue.css",
+    "themes/obsidian-glass/css/modals.css",
+    "themes/obsidian-glass/css/track-versions.css",
+    "themes/obsidian-glass/css/upload-modal.css",
+    "themes/obsidian-glass/css/duplicates.css",
+    "themes/obsidian-glass/css/notifications.css",
+    "themes/obsidian-glass/css/expanded-player.css",
+    "themes/obsidian-glass/css/equalizer.css",
+    "themes/obsidian-glass/css/toast.css",
+    "themes/obsidian-glass/css/settings-view.css"
+  ],
+  "loginStylesheets": [
+    "themes/obsidian-glass/css/variables.css",
+    "themes/obsidian-glass/css/login.css"
+  ]
+}

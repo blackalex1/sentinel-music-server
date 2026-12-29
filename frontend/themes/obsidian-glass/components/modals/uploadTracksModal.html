@@ -1,0 +1,55 @@
+<div class="modal-overlay" id="uploadTracksModal" data-ui="uploadModal.root" data-ui-kind="modal">
+  <div class="modal-card upload-modal-card">
+    <div class="upload-modal-header">
+      <h3 class="modal-title" style="display: flex; align-items: center; gap: 8px;">
+        <span data-icon="upload" data-icon-size="20"></span>
+        <span>Загрузка треков</span>
+      </h3>
+      <button type="button" class="btn-icon" id="btnCloseUploadModal" data-ui="uploadModal.closeBtn" data-ui-kind="action" data-ui-variant="icon" title="Закрыть">
+        <span data-icon="close" data-icon-size="18"></span>
+      </button>
+    </div>
+    <div class="modal-subtitle" style="margin-bottom: 18px;">
+      Загрузите аудиофайлы с вашего компьютера прямо в фонотеку. Метаданные (артист, название, обложка) определятся автоматически.
+    </div>
+
+    <div class="upload-drop-zone" id="uploadDropZone" data-ui="uploadModal.dropZone" data-ui-kind="container">
+      <div class="upload-drop-icon">
+        <span data-icon="uploadCloud" data-icon-size="44"></span>
+      </div>
+      <div class="upload-drop-text">Перетащите аудиофайлы сюда</div>
+      <div class="upload-drop-subtext">или <span class="upload-browse-btn">выберите на компьютере</span></div>
+      <div class="upload-formats-badge">FLAC, MP3, M4A, WAV, OGG</div>
+      <input type="file" id="uploadFileInput" data-ui="uploadModal.fileInput" data-ui-kind="field" data-ui-control="file" multiple accept=".mp3,.flac,.m4a,.wav,.ogg,audio/*" style="display: none;" />
+    </div>
+
+    <div id="uploadModalPluginExtensions" data-ui="uploadModal.pluginExtensions" data-ui-kind="container"></div>
+
+    <div id="uploadSelectedSection" data-ui="uploadModal.selectedSection" data-ui-kind="section" class="upload-selected-section" style="display: none;">
+      <div class="upload-selected-header">
+        <span class="upload-selected-title">
+          Выбрано файлов: <span id="uploadSelectedCount" data-ui="uploadModal.selectedCount" data-ui-kind="text">0</span>
+        </span>
+        <button type="button" id="btnClearSelectedFiles" data-ui="uploadModal.clearFilesBtn" data-ui-kind="action" data-ui-variant="secondary" data-ui-size="sm" class="upload-btn-clear">Очистить всё</button>
+      </div>
+      <div class="upload-files-list" id="uploadFilesList" data-ui="uploadModal.filesList" data-ui-kind="list"></div>
+    </div>
+
+    <div id="uploadProgressSection" data-ui="uploadModal.progressSection" data-ui-kind="section" class="upload-progress-section" style="display: none;">
+      <div class="upload-progress-header">
+        <span id="uploadProgressStatus" data-ui="uploadModal.progressStatus" data-ui-kind="text" style="font-weight: 600; color: var(--text-primary);">Загрузка файлов...</span>
+        <span id="uploadProgressPercent" data-ui="uploadModal.progressPercent" data-ui-kind="text" style="font-weight: 700; color: var(--primary);">0%</span>
+      </div>
+      <div class="upload-progress-track">
+        <div class="upload-progress-bar" id="uploadProgressBar" data-ui="uploadModal.progressBar" data-ui-kind="progress" style="width: 0%;"></div>
+      </div>
+    </div>
+
+    <div class="modal-error" id="uploadError" data-ui="uploadModal.error" data-ui-kind="text" style="margin-top: 14px; margin-bottom: 0;"></div>
+
+    <div class="modal-actions" style="margin-top: 22px;">
+      <button type="button" class="btn-secondary" id="btnCancelUpload" data-ui="uploadModal.cancelBtn" data-ui-kind="action" data-ui-variant="secondary">Отмена</button>
+      <button type="button" class="btn-primary" id="btnSubmitUpload" data-ui="uploadModal.submitBtn" data-ui-kind="action" data-ui-variant="primary" disabled>Начать загрузку</button>
+    </div>
+  </div>
+</div>

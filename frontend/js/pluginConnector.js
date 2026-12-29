@@ -8,15 +8,23 @@
  * - Выполнение авторизованных API-запросов к серверу
  */
 
-import { apiFetch } from './api.js';
+import { apiFetch, searchCandidates, downloadCandidate } from './api.js';
 import { getApiBase } from './config.js';
 import { state } from './core/state.js';
 import { icon } from './core/icons.js';
 import { showToast, escapeHtml } from './ui/toast.js';
 import { showConfirm, showAlert } from './ui/dialogs/notifications.js';
 import { switchView, registerPluginNavigation } from './ui/navigation.js';
-import { playTrack, togglePlay, pauseTrack, resumeTrack } from './player.js';
-import { toggleCandidatePreview, isCandidatePlaying, isCandidatePreviewSupported, getCandidateStreamUrl } from './candidatePreview.js';
+import { playTrack, togglePlay, pauseTrack, resumeTrack, formatTime } from './player.js';
+import { ui } from '../facade/index.js';
+import {
+  toggleCandidatePreview,
+  stopCandidatePreview,
+  isCandidatePlaying,
+  isCandidatePreviewSupported,
+  getCandidateStreamUrl,
+  parseCandidateDuration
+} from './candidatePreview.js';
 
 // Карта зарегистрированных точек расширения (location -> Set<renderFn>)
 const extensionPoints = new Map();
@@ -62,6 +70,10 @@ export const Sentinel = {
       return icon(name, options);
     },
 
+    escapeHtml(text) {
+      return escapeHtml(text);
+    },
+
     /**
      * Регистрирует полноценный автономный экран и вкладку в боковом меню сайдбара.
      * @param {Object} config
@@ -93,10 +105,7 @@ export const Sentinel = {
         pageContainer.className = 'view-page plugin-view-page';
         pageContainer.style.setProperty('display', 'none', 'important');
 
-        const contentArea = document.getElementById('contentArea') ||
-                            document.querySelector('.content-scrollable') ||
-                            document.getElementById('mainContent') ||
-                            document.querySelector('.main-view');
+        const contentArea = ui.el('app.contentArea');
         if (contentArea) {
           contentArea.appendChild(pageContainer);
         } else {
@@ -116,8 +125,8 @@ export const Sentinel = {
       registerPluginNavigation(id, containerId, { onShow, onHide });
 
       // 3. Создаем пункт навигации в сайдбаре
-      const navGroup = document.querySelector('.nav-group');
-      let navItem = document.querySelector(`.nav-item[data-view="${id}"]`);
+      const navGroup = ui.el('app.navGroup');
+      let navItem = navGroup ? navGroup.querySelector(`.nav-item[data-view="${id}"]`) : null;
 
       if (!navItem && navGroup) {
         navItem = document.createElement('a');
@@ -148,7 +157,7 @@ export const Sentinel = {
         });
 
         // Вставляем пункт перед настройками, если они есть в сайдбаре, иначе в конец
-        const settingsItem = document.querySelector('.nav-item[data-view="settings"]');
+        const settingsItem = ui.el('app.navSettingsBtn');
         if (settingsItem && settingsItem.parentNode === navGroup) {
           navGroup.insertBefore(navItem, settingsItem);
         } else {
@@ -312,6 +321,34 @@ export const Sentinel = {
      */
     getBaseUrl() {
       return getApiBase();
+    },
+
+    searchCandidates(artist = '', title = '', q = '', limit = 5, options = {}) {
+      return searchCandidates(artist, title, q, limit, options);
+    },
+
+    downloadCandidate(candidate) {
+      return downloadCandidate(candidate);
+    }
+  },
+
+  auth: {
+    getUser() {
+      return state.currentUser || null;
+    },
+
+    isAdmin() {
+      return Boolean(state.currentUser?.is_admin);
+    }
+  },
+
+  utils: {
+    formatTime(seconds) {
+      return formatTime(seconds);
+    },
+
+    parseCandidateDuration(dur) {
+      return parseCandidateDuration(dur);
     }
   },
 
@@ -359,6 +396,10 @@ export const Sentinel = {
      */
     playCandidate(candidate, buttonEl = null, cardEl = null) {
       toggleCandidatePreview(candidate, buttonEl, cardEl);
+    },
+
+    stopPreview(forcePause = false) {
+      stopCandidatePreview(forcePause);
     },
 
     /**

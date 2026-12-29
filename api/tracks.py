@@ -59,9 +59,9 @@ def get_tracks(
     elif effective_sort == "oldest":
         query = query.order_by(Track.id.asc())
     elif effective_sort == "title":
-        query = query.order_by(Track.title.asc(), Track.id.asc())
+        query = query.order_by(func.lower(Track.title).asc(), Track.id.asc())
     elif effective_sort == "artist":
-        query = query.order_by(Track.artist.asc(), Track.id.asc())
+        query = query.order_by(func.lower(Track.artist).asc(), Track.id.asc())
     else:
         query = query.order_by(Track.created_at.desc(), Track.id.desc())
 
@@ -174,29 +174,48 @@ def _perform_track_deletion(track: Track, delete_file: bool, db: Session) -> dic
         pass
     try:
         cache_dir = os.path.join(get_data_dir(), "covers_cache")
+        for ext in (".jpg", ".jpeg", ".png", ".webp", ".none"):
+            cand = os.path.join(cache_dir, f"{t_id}{ext}")
+            if os.path.exists(cand):
+                os.remove(cand)
         for thumb in glob.glob(os.path.join(cache_dir, f"{t_id}_thumb_*")):
             os.remove(thumb)
     except Exception:
         pass
     invalidate_centroid_cache()
 
-    # 3. Физическое удаление файла с диска
+    # 3. Физическое удаление файла с диска (с защитой активных стримов и блокировок Windows)
     file_deleted = False
+    removal_scheduled = False
     if delete_file and f_path and is_safe_track_file_path(f_path):
         if os.path.exists(f_path):
-            try:
-                os.remove(f_path)
-                file_deleted = True
-            except Exception as e:
-                print(f"[DeleteTrack] Предупреждение: не удалось удалить файл {f_path}: {e}")
+            from streaming.streamer import is_track_streaming, schedule_delayed_removal
+            if is_track_streaming(t_id, file_path=f_path):
+                print(f"[DeleteTrack] Трек #{t_id} сейчас активно стримится. Откладываем удаление файла: {f_path}")
+                schedule_delayed_removal(f_path, delay_seconds=180.0, track_id=t_id)
+                removal_scheduled = True
+            else:
+                try:
+                    os.remove(f_path)
+                    file_deleted = True
+                except PermissionError as pe:
+                    print(f"[DeleteTrack] Файл трека #{t_id} занят процессом ({pe}). Откладываем удаление: {f_path}")
+                    schedule_delayed_removal(f_path, delay_seconds=120.0, track_id=t_id)
+                    removal_scheduled = True
+                except Exception as e:
+                    print(f"[DeleteTrack] Предупреждение: не удалось удалить файл {f_path}: {e}")
 
         # Удаление .lrc файла (субтитры/текст песни) рядом
         lrc_candidate = os.path.splitext(f_path)[0] + ".lrc"
         if os.path.exists(lrc_candidate) and is_safe_track_file_path(lrc_candidate):
-            try:
-                os.remove(lrc_candidate)
-            except Exception:
-                pass
+            if removal_scheduled:
+                from streaming.streamer import schedule_delayed_removal
+                schedule_delayed_removal(lrc_candidate, delay_seconds=180.0, track_id=t_id)
+            else:
+                try:
+                    os.remove(lrc_candidate)
+                except Exception:
+                    pass
 
     # 4. Удаление трека из базы данных
     db.delete(track)
@@ -205,7 +224,8 @@ def _perform_track_deletion(track: Track, delete_file: bool, db: Session) -> dic
         "artist": track.artist,
         "title": track.title,
         "file_deleted": file_deleted,
-        "freed_bytes": f_size if file_deleted else 0
+        "removal_scheduled": removal_scheduled,
+        "freed_bytes": f_size if (file_deleted or removal_scheduled) else 0
     }
 
 
@@ -223,7 +243,7 @@ class ResolveDuplicateGroupPayload(BaseModel):
 @router.get("/tracks/duplicates")
 def get_duplicates_report(
     q: Optional[str] = Query(None, description="Фильтр по названию или исполнителю среди дубликатов"),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_admin_user),
     db: Session = Depends(get_db)
 ):
     """
@@ -279,11 +299,13 @@ def get_duplicates_report(
             "audio_format": (r.audio_format or "mp3").lower(),
             "bitrate": r.bitrate or 0,
             "file_size": r.file_size or 0,
+            "file_path": r.file_path or "",
             "filename": os.path.basename(r.file_path) if r.file_path else "",
             "created_at": r.created_at.strftime("%Y-%m-%d %H:%M:%S") if hasattr(r.created_at, "strftime") else (str(r.created_at) if r.created_at else None)
         })
 
-    total_groups = len(groups_dict)
+    from core.quality import compute_track_quality_score
+
     total_extra_tracks = 0
     total_potential_freed_bytes = 0
 
@@ -293,20 +315,16 @@ def get_duplicates_report(
         if len(tracks) < 2:
             continue
 
-        # Функция оценки качества трека для автоматической рекомендации лучшей версии
-        def quality_score(t):
-            fmt = str(t.get("audio_format", "")).lower()
-            bitrate = t.get("bitrate") or 0
-            size = t.get("file_size") or 0
-            # Lossless форматы получают максимальный приоритет
-            is_lossless = 2_000_000 if fmt in ("flac", "wav", "alac") else 0
-            bitrate_score = bitrate * 1000
-            duration = t.get("duration") or 0.0
-            duration_bonus = 50_000 if duration > 45 else 0
-            return is_lossless + bitrate_score + duration_bonus + (size // 1024)
+        def _quality_score(t):
+            return compute_track_quality_score(
+                t.get("audio_format"),
+                t.get("bitrate"),
+                t.get("file_size"),
+                t.get("duration"),
+            )
 
         # Находим лучший трек
-        best_track = max(tracks, key=quality_score)
+        best_track = max(tracks, key=_quality_score)
         for t in tracks:
             t["is_best"] = (t["id"] == best_track["id"])
 
@@ -320,7 +338,7 @@ def get_duplicates_report(
         group["extra_bytes"] = extra_bytes
         group["best_track_id"] = best_track["id"]
         # Сортируем: лучший сверху, остальные по убыванию качества
-        tracks.sort(key=lambda t: (0 if t["is_best"] else 1, -quality_score(t)))
+        tracks.sort(key=lambda t: (0 if t["is_best"] else 1, -_quality_score(t)))
         groups_list.append(group)
 
     return {
@@ -371,6 +389,9 @@ def resolve_duplicate_group(
     """
     Оставляет один выбранный трек в группе дубликатов, а остальные копии удаляет (требуются права администратора).
     """
+    keep_exists = db.query(Track.id).filter(Track.id == payload.keep_track_id).first()
+    if not keep_exists:
+        raise HTTPException(status_code=404, detail="Сохраняемая версия трека не найдена")
     filtered_ids = [tid for tid in payload.delete_track_ids if tid != payload.keep_track_id]
     return delete_duplicate_tracks_batch(
         DeleteDuplicatesPayload(track_ids=filtered_ids, delete_files=payload.delete_files),
@@ -386,7 +407,12 @@ def get_track(
     db: Session = Depends(get_db)
 ):
     """Детальная информация о конкретном треке."""
-    track = db.query(Track).filter(Track.id == track_id).first()
+    track = (
+        db.query(Track)
+        .options(defer(Track.embedding_json))
+        .filter(Track.id == track_id)
+        .first()
+    )
     if not track:
         raise HTTPException(status_code=404, detail="Трек не найден")
     apply_user_reactions_to_tracks(db, [track], current_user.id)

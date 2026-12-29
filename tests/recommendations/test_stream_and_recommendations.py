@@ -171,41 +171,74 @@ def test_discovery_import_endpoint(client, auth_headers, monkeypatch):
     mock_import.assert_awaited_once_with("Test Artist", "Test Title")
 
 
-def test_library_analyzer_worker_progress(db_session):
+def test_library_analyzer_worker_progress(db_session, tmp_path):
+    import math
+    import struct
+    import wave
     from recommendations.analyzer import LibraryAnalyzer
     from database.db import SessionLocal
-    # Создаем 3 неразмеченных трека
-    track_ids = []
-    for i in range(3):
-        t = Track(
-            title=f"Unanalyzed {i}",
-            artist=f"Artist {i}",
-            duration=120.0,
-            audio_format="mp3",
-            file_path=f"/nonexistent/path_{i}.mp3",
-            bpm=None,
-            energy=None,
-            valence=None,
-            loudness_lufs=None
-        )
-        db_session.add(t)
-        db_session.flush()
-        track_ids.append(t.id)
+
+    # 1. Генерируем реальный валидный аудиофайл (3 сек гармонического тона с битом)
+    real_wav = str(tmp_path / "real_signal.wav")
+    sr = 22050
+    dur = 3.0
+    n_samples = int(sr * dur)
+    with wave.open(real_wav, "w") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        frames = bytearray()
+        for i in range(n_samples):
+            t_sec = i / sr
+            beat_env = 1.0 if (t_sec % 0.5) < 0.1 else 0.45
+            val = beat_env * 0.45 * (math.sin(2 * math.pi * 261.63 * t_sec) + 0.5 * math.sin(2 * math.pi * 329.63 * t_sec))
+            sample = max(-32767, min(32767, int(val * 32767)))
+            frames.extend(struct.pack("<h", sample))
+        wf.writeframes(bytes(frames))
+
+    t_valid = Track(
+        title="Real Signal",
+        artist="Test Synth",
+        duration=dur,
+        audio_format="wav",
+        file_path=real_wav,
+    )
+    t_broken = Track(
+        title="Missing File",
+        artist="Ghost",
+        duration=120.0,
+        audio_format="mp3",
+        file_path="/nonexistent/missing_track.mp3",
+    )
+    db_session.add_all([t_valid, t_broken])
     db_session.commit()
+    valid_id, broken_id = t_valid.id, t_broken.id
 
     analyzer = LibraryAnalyzer(session_factory=SessionLocal)
-    for tid in track_ids:
-        analyzer._process_single_track(tid)
+    assert analyzer._process_single_track(valid_id) is True
+    assert analyzer._process_single_track(broken_id) is False
 
     with SessionLocal() as verify_db:
         status = analyzer.get_status(verify_db)
-        assert status["analyzed_tracks"] >= 3
-        for tid in track_ids:
-            refreshed = verify_db.query(Track).filter(Track.id == tid).first()
-            assert refreshed.bpm is not None
-            assert refreshed.energy is not None
-            assert refreshed.valence is not None
-            assert refreshed.loudness_lufs is not None
+        assert status["analyzed_tracks"] >= 1
+        assert status["errors_count"] >= 1
+
+        ok_track = verify_db.query(Track).filter(Track.id == valid_id).first()
+        assert ok_track.bpm is not None and ok_track.bpm > 0
+        assert ok_track.energy is not None
+        assert ok_track.valence is not None
+        assert ok_track.danceability is not None
+        assert ok_track.loudness_lufs is not None
+        assert ok_track.embedding_json is not None
+        assert ok_track.analysis_error is None
+
+        # Строгий отказ от фоллбэков: битый файл НЕ получает ложные 120.0 / 0.5 / -14.0
+        bad_track = verify_db.query(Track).filter(Track.id == broken_id).first()
+        assert bad_track.bpm is None
+        assert bad_track.energy is None
+        assert bad_track.valence is None
+        assert bad_track.loudness_lufs is None
+        assert bad_track.analysis_error == "missing_file"
 
 
 def test_stream_capability_and_preview_fallback(client, auth_headers, db_session, monkeypatch):

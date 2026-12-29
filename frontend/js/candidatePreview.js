@@ -86,7 +86,7 @@ export function candidateToTrack(candidate) {
     preview_url: streamUrl,
     file_path: streamUrl,
     format: candidate.format || 'mp3',
-    bitrate: candidate.bitrate || 320,
+    bitrate: Number(candidate.bitrate) > 0 ? Number(candidate.bitrate) : 0,
     is_preview: true,
     is_candidate: true,
     can_preview: candidate.can_preview !== false,

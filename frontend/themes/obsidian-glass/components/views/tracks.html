@@ -1,0 +1,43 @@
+<section id="viewTracks" data-ui="tracksView.root" data-ui-kind="view" style="display: none;">
+  <div class="tracks-view-header">
+    <h2 id="tracksViewTitle" data-ui="tracksView.title" data-ui-kind="text" style="font-size: 1.5rem; font-weight: 800; margin: 0;">Коллекция треков</h2>
+    <div class="tracks-header-actions">
+      <button class="btn-primary" id="btnPlayAllTracks" data-ui="tracksView.playAllBtn" data-ui-kind="action" data-ui-variant="primary" title="Воспроизвести коллекцию сначала">
+        <span data-icon="play" data-icon-size="16"></span> <span>Слушать всё</span>
+      </button>
+      <button class="btn-secondary" id="btnShuffleAllTracks" data-ui="tracksView.shuffleAllBtn" data-ui-kind="action" data-ui-variant="secondary" title="Серверный случайный микс всей коллекции">
+        <span data-icon="shuffle" data-icon-size="16"></span> <span>Перемешать</span>
+      </button>
+      <button class="btn-secondary" id="btnUploadTracks" data-ui="tracksView.uploadBtn" data-ui-kind="action" data-ui-variant="secondary" title="Загрузить аудиофайлы с компьютера">
+        <span data-icon="upload" data-icon-size="16"></span> <span>Загрузить треки</span>
+      </button>
+    </div>
+  </div>
+
+  <div id="searchTabsBar" data-ui="tracksView.searchTabsBar" data-ui-kind="container" class="search-tabs-bar" style="display: none;"></div>
+  <div id="hybridSearchTabsBar" data-ui="tracksView.hybridTabsBar" data-ui-kind="container" class="hybrid-tabs-bar" style="display: none;"></div>
+
+  <div class="tracks-mood-bar" id="tracksMoodBar" data-ui="tracksView.moodBar" data-ui-kind="container">
+    <button class="tracks-mood-chip active" data-mood="all" id="chipTrackMoodAll" data-ui="tracksView.moodAllChip" data-ui-kind="action" data-ui-variant="chip">
+      <span>Все треки</span>
+    </button>
+    <button class="tracks-mood-chip" data-mood="energy" id="chipTrackMoodEnergy" data-ui="tracksView.moodEnergyChip" data-ui-kind="action" data-ui-variant="chip">
+      <span data-icon="flame" data-icon-size="15"></span> <span>Бодрое</span>
+    </button>
+    <button class="tracks-mood-chip" data-mood="chill" id="chipTrackMoodChill" data-ui="tracksView.moodChillChip" data-ui-kind="action" data-ui-variant="chip">
+      <span data-icon="moon" data-icon-size="15"></span> <span>Спокойное</span>
+    </button>
+    <button class="tracks-mood-chip" data-mood="happy" id="chipTrackMoodHappy" data-ui="tracksView.moodHappyChip" data-ui-kind="action" data-ui-variant="chip">
+      <span data-icon="sun" data-icon-size="15"></span> <span>Радостное</span>
+    </button>
+    <button class="tracks-mood-chip" data-mood="sad" id="chipTrackMoodSad" data-ui="tracksView.moodSadChip" data-ui-kind="action" data-ui-variant="chip">
+      <span data-icon="cloudRain" data-icon-size="15"></span> <span>Грустное</span>
+    </button>
+  </div>
+
+  <div id="searchCandidatesView" data-ui="tracksView.searchCandidatesView" data-ui-kind="list" class="search-candidates-view" style="display: none;"></div>
+  <div id="hybridSearchPluginView" data-ui="tracksView.hybridPluginView" data-ui-kind="container" class="hybrid-plugin-view" style="display: none;"></div>
+
+  <div class="track-table-container" id="tracksTableContainer" data-ui="tracksView.tableContainer" data-ui-kind="list"></div>
+  <div id="tracksScrollSentinel" data-ui="tracksView.scrollSentinel" data-ui-kind="container" class="tracks-scroll-sentinel" style="display: none;"></div>
+</section>

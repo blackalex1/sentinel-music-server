@@ -1,0 +1,121 @@
+<div class="expanded-player-overlay" id="expandedPlayerOverlay" data-ui="expandedPlayer.overlay" data-ui-kind="overlay">
+  <div class="expanded-player-backdrop">
+    <img id="expandedBackdropCover" data-ui="expandedPlayer.backdropCover" data-ui-kind="media" class="expanded-backdrop-img" src="" alt="" style="display: none;" />
+    <div class="expanded-backdrop-gradient"></div>
+  </div>
+
+  <div class="expanded-player-container">
+    <header class="expanded-player-header">
+      <button class="expanded-btn-icon" id="btnCollapsePlayer" data-ui="expandedPlayer.collapseBtn" data-ui-kind="action" data-ui-variant="icon" title="Свернуть плеер (Esc)">
+        <span data-icon="close" data-icon-size="20"></span>
+      </button>
+
+      <div class="expanded-header-title">
+        <span class="expanded-badge-pulse"></span>
+        <span>Сейчас играет • Sentinel Player</span>
+      </div>
+
+      <div class="expanded-header-actions">
+        <button class="expanded-btn-icon" id="btnExpandedReplaceHeader" data-ui="expandedPlayer.replaceHeaderBtn" data-ui-kind="action" data-ui-variant="icon" title="Заменить трек (Не та версия / поиск)">
+          <span data-icon="refresh" data-icon-size="19"></span>
+        </button>
+        <button class="expanded-btn-icon" id="btnExpandedLyrics" data-ui="expandedPlayer.lyricsBtn" data-ui-kind="action" data-ui-variant="icon" title="Текст песни (L)">
+          <span data-icon="fileText" data-icon-size="19"></span>
+        </button>
+        <button class="expanded-btn-icon" id="btnExpandedQueue" data-ui="expandedPlayer.queueBtn" data-ui-kind="action" data-ui-variant="icon" title="Очередь воспроизведения (Q)">
+          <span data-icon="queue" data-icon-size="19"></span>
+        </button>
+      </div>
+    </header>
+
+    <div class="expanded-player-body">
+      <div class="expanded-cover-wrapper">
+        <img id="expandedCoverImg" data-ui="expandedPlayer.coverImg" data-ui-kind="media" class="expanded-cover-img" src="" alt="" style="display: none;" />
+        <div id="expandedCoverPlaceholder" data-ui="expandedPlayer.coverPlaceholder" data-ui-kind="container" class="expanded-cover-placeholder">
+          <span data-icon="disc" data-icon-size="72"></span>
+        </div>
+        <div class="expanded-cover-glow" id="expandedCoverGlow" data-ui="expandedPlayer.coverGlow" data-ui-kind="container"></div>
+      </div>
+
+      <div class="expanded-track-meta">
+        <div class="expanded-meta-text">
+          <h1 id="expandedTitle" data-ui="expandedPlayer.title" data-ui-kind="text" class="expanded-title">Трек не выбран</h1>
+          <div id="expandedArtist" data-ui="expandedPlayer.artist" data-ui-kind="text" class="expanded-artist">Sentinel Music</div>
+          <div id="expandedAlbum" data-ui="expandedPlayer.album" data-ui-kind="text" class="expanded-album"></div>
+        </div>
+
+        <div class="expanded-reactions">
+          <button id="btnExpandedLike" data-ui="expandedPlayer.likeBtn" data-ui-kind="action" data-ui-variant="icon" class="btn-expanded-like" title="Нравится">
+            <span data-icon="heart" data-icon-size="22"></span>
+          </button>
+          <button id="btnExpandedDislike" data-ui="expandedPlayer.dislikeBtn" data-ui-kind="action" data-ui-variant="icon" class="btn-expanded-dislike" title="Не нравится (пропустить)">
+            <span data-icon="thumbsDown" data-icon-size="22"></span>
+          </button>
+          <button id="btnExpandedReplace" data-ui="expandedPlayer.replaceBtn" data-ui-kind="action" data-ui-variant="icon" class="btn-expanded-replace" title="Заменить трек (Не та версия / найти в лучшем качестве)">
+            <span data-icon="refresh" data-icon-size="20"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="expanded-badges-row" id="expandedBadgesRow" data-ui="expandedPlayer.badgesRow" data-ui-kind="container"></div>
+
+      <div class="expanded-timeline-section">
+        <div class="expanded-timeline-bar" id="expandedTimelineBar" data-ui="expandedPlayer.timelineBar" data-ui-kind="progress">
+          <div class="expanded-timeline-fill" id="expandedTimelineFill" data-ui="expandedPlayer.timelineFill" data-ui-kind="progress">
+            <div class="expanded-timeline-thumb"></div>
+          </div>
+        </div>
+        <div class="expanded-time-labels">
+          <span id="expandedTimeCurrent" data-ui="expandedPlayer.timeCurrent" data-ui-kind="text">0:00</span>
+          <span id="expandedTimeTotal" data-ui="expandedPlayer.timeTotal" data-ui-kind="text">0:00</span>
+        </div>
+      </div>
+
+      <div class="expanded-controls-row">
+        <button id="btnExpandedShuffle" data-ui="expandedPlayer.shuffleBtn" data-ui-kind="action" data-ui-variant="player" class="expanded-ctrl-btn" title="Перемешать (S)">
+          <span data-icon="shuffle" data-icon-size="20"></span>
+        </button>
+        <button id="btnExpandedPrev" data-ui="expandedPlayer.prevBtn" data-ui-kind="action" data-ui-variant="player" class="expanded-ctrl-btn" title="Предыдущий (Shift+←)">
+          <span data-icon="skipBack" data-icon-size="22"></span>
+        </button>
+        <button id="btnExpandedPlay" data-ui="expandedPlayer.playBtn" data-ui-kind="action" data-ui-variant="player" class="expanded-ctrl-play" title="Воспроизведение / Пауза (Пробел)">
+          <span data-icon="play" data-icon-size="26"></span>
+        </button>
+        <button id="btnExpandedNext" data-ui="expandedPlayer.nextBtn" data-ui-kind="action" data-ui-variant="player" class="expanded-ctrl-btn" title="Следующий (Shift+→)">
+          <span data-icon="skipForward" data-icon-size="22"></span>
+        </button>
+        <button id="btnExpandedRepeat" data-ui="expandedPlayer.repeatBtn" data-ui-kind="action" data-ui-variant="player" class="expanded-ctrl-btn" title="Повтор (R)">
+          <span data-icon="repeat" data-icon-size="20"></span>
+        </button>
+      </div>
+
+      <div class="expanded-volume-row">
+        <button id="btnExpandedEqualizer" data-ui="expandedPlayer.equalizerBtn" data-ui-kind="action" data-ui-variant="icon" class="expanded-btn-icon" title="Настройки звука и эквалайзер (E)">
+          <span data-icon="equalizer" data-icon-size="18"></span>
+        </button>
+        <button id="btnExpandedVolumeIcon" data-ui="expandedPlayer.volumeBtn" data-ui-kind="action" data-ui-variant="icon" class="expanded-btn-icon" title="Звук (M)">
+          <span data-icon="volume" data-icon-size="18"></span>
+        </button>
+        <div
+          class="expanded-volume-bar"
+          id="expandedVolumeBar"
+          data-ui="expandedPlayer.volumeBar"
+          data-ui-kind="progress"
+          role="slider"
+          tabindex="0"
+          aria-label="Громкость"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="80"
+          aria-valuetext="80%"
+          data-volume-pct="80%"
+        >
+          <div class="expanded-volume-fill" id="expandedVolumeFill" data-ui="expandedPlayer.volumeFill" data-ui-kind="progress">
+            <div class="expanded-volume-thumb"></div>
+          </div>
+        </div>
+        <span class="expanded-volume-percent" id="expandedVolumePercentLabel" aria-hidden="true">80%</span>
+      </div>
+    </div>
+  </div>
+</div>

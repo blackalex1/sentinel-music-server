@@ -4,12 +4,15 @@
  */
 
 import { icon, stripEmojis } from '../core/icons.js';
+import { ui } from '../../facade/index.js';
 
 export function showToast(payload, forcedIconName = null) {
-  let container = document.getElementById('toastContainer');
+  let container = ui.el('shared.toastContainer');
   if (!container) {
     container = document.createElement('div');
     container.id = 'toastContainer';
+    container.setAttribute('data-ui', 'shared.toastContainer');
+    container.setAttribute('data-ui-kind', 'container');
     container.className = 'toast-container';
     document.body.appendChild(container);
   }

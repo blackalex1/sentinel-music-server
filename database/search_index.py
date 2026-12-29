@@ -5,14 +5,14 @@
 - Нормализация е/ё и регистронезависимость;
 - Стемминг русских окончаний;
 - Двусторонняя транслитерация (кириллица <-> латиница);
+- Конъюнктивный (AND) поиск между словами запроса и дизъюнктивный (OR) по их вариантам;
 - Высокоточное многоуровневое ранжирование.
-Обеспечивает мгновенный (< 1-2 мс) защищенный поиск.
 """
 
 import re
-from typing import List, Set, Optional
+from typing import List, Set, Optional, Tuple
 from sqlalchemy import or_, and_, func, case
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 from sqlalchemy.engine import Engine
 
 from database.models import Track
@@ -82,8 +82,8 @@ def switch_keyboard_layout(text: str) -> str:
 def init_search_index(engine: Engine):
     """
     Инициализирует поисковые структуры PostgreSQL:
-    подключает расширение pg_trgm для быстрого нечеткого поиска, опечаток и подстрок,
-    а также GIN-триграммные индексы для ускорения поиска по artist, title, album.
+    подключает расширение pg_trgm и создаёт GIN-триграммные индексы
+    на нормализованные поля artist, title, album, combined_text и lyrics.
     """
     if engine.dialect.name != "postgresql":
         return
@@ -96,13 +96,14 @@ def init_search_index(engine: Engine):
         except Exception as e:
             print(f"[SearchIndex] PostgreSQL pg_trgm инициализация: {e}")
 
-        # Создаем GIN-триграммные и функциональные индексы для ускорения LIKE и word_similarity
         trgm_indexes = [
             ("idx_tracks_artist_trgm", "CREATE INDEX IF NOT EXISTS idx_tracks_artist_trgm ON tracks USING gin (artist gin_trgm_ops);"),
             ("idx_tracks_title_trgm", "CREATE INDEX IF NOT EXISTS idx_tracks_title_trgm ON tracks USING gin (title gin_trgm_ops);"),
             ("idx_tracks_album_trgm", "CREATE INDEX IF NOT EXISTS idx_tracks_album_trgm ON tracks USING gin (album gin_trgm_ops);"),
             ("idx_tracks_artist_norm_trgm", "CREATE INDEX IF NOT EXISTS idx_tracks_artist_norm_trgm ON tracks USING gin ((replace(lower(artist), 'ё', 'е')) gin_trgm_ops);"),
             ("idx_tracks_title_norm_trgm", "CREATE INDEX IF NOT EXISTS idx_tracks_title_norm_trgm ON tracks USING gin ((replace(lower(title), 'ё', 'е')) gin_trgm_ops);"),
+            ("idx_tracks_album_norm_trgm", "CREATE INDEX IF NOT EXISTS idx_tracks_album_norm_trgm ON tracks USING gin ((replace(lower(coalesce(album, '')), 'ё', 'е')) gin_trgm_ops);"),
+            ("idx_tracks_lyrics_norm_trgm", "CREATE INDEX IF NOT EXISTS idx_tracks_lyrics_norm_trgm ON tracks USING gin ((replace(lower(coalesce(nullif(lyrics_plain, ''), lyrics_synced, '')), 'ё', 'е')) gin_trgm_ops);"),
             ("idx_tracks_combined_norm_trgm", "CREATE INDEX IF NOT EXISTS idx_tracks_combined_norm_trgm ON tracks USING gin (((replace(lower(artist), 'ё', 'е') || ' ' || replace(lower(title), 'ё', 'е'))) gin_trgm_ops);"),
         ]
         for idx_name, sql in trgm_indexes:
@@ -122,52 +123,68 @@ def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def extract_search_terms(query_str: str) -> Set[str]:
+def _expand_token_variants(tok: str) -> List[str]:
+    """Строит список морфологических и транслитерационных вариантов для одного токена."""
+    variants: List[str] = [tok]
+
+    if len(tok) >= 4:
+        for end in RUSSIAN_ENDINGS:
+            if tok.endswith(end) and len(tok) - len(end) >= 3:
+                variants.append(tok[:-len(end)])
+                break
+
+    latin_translit = "".join(CYRILLIC_TO_LATIN.get(c, c) for c in tok)
+    if latin_translit != tok and len(latin_translit) >= 2:
+        variants.append(latin_translit)
+
+    cyr_acc = tok
+    for lat_k, cyr_v in LATIN_TO_CYRILLIC.items():
+        cyr_acc = cyr_acc.replace(lat_k, cyr_v)
+    if cyr_acc != tok and len(cyr_acc) >= 2:
+        variants.append(cyr_acc)
+
+    return list(dict.fromkeys(variants))
+
+
+def _extract_token_groups(query_str: str) -> Tuple[List[List[str]], List[List[str]]]:
     """
-    Генерирует набор поисковых терминов с нормализацией е/ё,
-    инверсией клавиатурной раскладки (QWERTY <-> ЙЦУКЕН),
-    стеммингом русских окончаний и двусторонней транслитерацией.
+    Возвращает (raw_groups, switched_groups), где каждая группа соответствует
+    одному токену исходного (или инвертированного по раскладке) запроса.
     """
     norm_q = query_str.strip().lower().replace("ё", "е")
     raw_tokens = re.findall(r"\w+", norm_q[:100], re.UNICODE)
-    if not raw_tokens:
-        return set()
+    raw_groups = [_expand_token_variants(tok) for tok in raw_tokens]
 
-    terms = set(raw_tokens)
-    if len(raw_tokens) > 1:
-        terms.add(norm_q)
-
-    # Инверсия клавиатурной раскладки (например: 'ghjlb' -> 'проди', 'rbyj' -> 'кино')
+    switched_groups: List[List[str]] = []
     switched_q = switch_keyboard_layout(norm_q)
     if switched_q != norm_q:
-        terms.add(switched_q)
         switched_tokens = re.findall(r"\w+", switched_q[:100], re.UNICODE)
-        terms.update(switched_tokens)
-    else:
-        switched_tokens = []
+        switched_groups = [_expand_token_variants(tok) for tok in switched_tokens]
 
-    all_tokens = set(raw_tokens) | set(switched_tokens)
+    return raw_groups, switched_groups
 
-    for tok in all_tokens:
-        # 1. Стемминг русских окончаний для падежей/множественного числа
-        if len(tok) >= 4:
-            for end in RUSSIAN_ENDINGS:
-                if tok.endswith(end) and len(tok) - len(end) >= 3:
-                    terms.add(tok[:-len(end)])
-                    break
 
-        # 2. Транслитерация кириллица -> латиница
-        latin_translit = "".join(CYRILLIC_TO_LATIN.get(c, c) for c in tok)
-        if latin_translit != tok and len(latin_translit) >= 2:
-            terms.add(latin_translit)
+def extract_search_terms(query_str: str) -> Set[str]:
+    """
+    Генерирует плоский набор поисковых терминов (совместимость внешнего API):
+    нормализация е/ё, раскладка, стемминг и транслитерация.
+    """
+    norm_q = query_str.strip().lower().replace("ё", "е")
+    raw_groups, switched_groups = _extract_token_groups(query_str)
+    if not raw_groups:
+        return set()
 
-        # 3. Транслитерация латиница -> кириллица
-        cyr_acc = tok
-        for lat_k, cyr_v in LATIN_TO_CYRILLIC.items():
-            cyr_acc = cyr_acc.replace(lat_k, cyr_v)
-        if cyr_acc != tok and len(cyr_acc) >= 2:
-            terms.add(cyr_acc)
+    terms: Set[str] = set()
+    for g in raw_groups:
+        terms.update(g)
+    if len(raw_groups) > 1:
+        terms.add(norm_q)
 
+    switched_q = switch_keyboard_layout(norm_q)
+    if switched_groups:
+        terms.add(switched_q)
+        for g in switched_groups:
+            terms.update(g)
     return terms
 
 
@@ -180,23 +197,20 @@ def search_tracks(
     sort: Optional[str] = None,
 ) -> List[Track]:
     """
-    Выполняет умный, быстрый поиск треков в PostgreSQL/SQLite:
-    - инверсия ошибочной клавиатурной раскладки (QWERTY <-> ЙЦУКЕН);
-    - pg_trgm (word_similarity) для нечеткого поиска и опечаток;
-    - нормализация е/ё и регистронезависимость;
-    - стемминг русских окончаний;
-    - транслитерация кириллица <-> латиница;
-    - мульти-полевой поиск (артист + название в одном запросе);
-    - многоуровневое ранжирование релевантности.
+    Выполняет умный поиск треков в PostgreSQL/SQLite:
+    - AND между словами запроса и OR по вариантам (стемминг/транслит/опечатки) внутри каждого слова;
+    - поддержка инверсии ошибочной раскладки клавиатуры (QWERTY <-> ЙЦУКЕН);
+    - GIN pg_trgm индексы по нормализованным полям artist, title, album, combined_text и lyrics;
+    - детерминированное многоуровневое ранжирование и отложенная загрузка тяжёлых полей.
     """
     if not query_str or not query_str.strip():
         return []
 
-    safe_limit = max(1, min(limit, 500))
+    safe_limit = max(1, min(limit, 50000))
     safe_offset = max(0, offset)
 
-    search_terms = extract_search_terms(query_str)
-    if not search_terms:
+    raw_groups, switched_groups = _extract_token_groups(query_str)
+    if not raw_groups and not switched_groups:
         return []
 
     norm_q = query_str.strip().lower().replace("ё", "е")
@@ -207,7 +221,11 @@ def search_tracks(
     norm_title = func.replace(func.lower(Track.title), "ё", "е")
     norm_artist = func.replace(func.lower(Track.artist), "ё", "е")
     norm_album = func.replace(func.lower(func.coalesce(Track.album, "")), "ё", "е")
-    norm_lyrics = func.replace(func.lower(func.coalesce(Track.lyrics_plain, func.coalesce(Track.lyrics_synced, ""))), "ё", "е")
+    norm_lyrics = func.replace(
+        func.lower(func.coalesce(func.nullif(Track.lyrics_plain, ""), Track.lyrics_synced, "")),
+        "ё",
+        "е",
+    )
     combined_text = norm_artist + " " + norm_title
 
     is_postgres = False
@@ -217,32 +235,32 @@ def search_tracks(
     except Exception:
         pass
 
-    conditions = []
+    def _variant_match_expr(variant: str):
+        esc = _escape_like(variant)
+        parts = [
+            norm_artist.like(f"%{esc}%", escape="\\"),
+            norm_title.like(f"%{esc}%", escape="\\"),
+            norm_album.like(f"%{esc}%", escape="\\"),
+            norm_lyrics.like(f"%{esc}%", escape="\\"),
+            combined_text.like(f"%{esc}%", escape="\\"),
+        ]
+        if is_postgres:
+            parts.append(func.word_similarity(variant, combined_text) > 0.38)
+        return or_(*parts)
 
+    def _group_and_expr(groups: List[List[str]]):
+        return and_(*[or_(*[_variant_match_expr(v) for v in grp]) for grp in groups if grp])
+
+    match_branches = []
+    if raw_groups:
+        match_branches.append(_group_and_expr(raw_groups))
+    if switched_groups:
+        match_branches.append(_group_and_expr(switched_groups))
+
+    # Релевантное ранжирование: точные и мульти-токенные совпадения идут первыми
     esc_norm_q = _escape_like(norm_q)
     esc_switched_q = _escape_like(switched_q)
 
-    # 1. Мульти-токенный поиск (когда запрос содержит и исполнителя, и песню, например "Queen Rhapsody")
-    if len(raw_tokens) > 1:
-        conditions.append(and_(*[combined_text.like(f"%{_escape_like(tok)}%", escape="\\") for tok in raw_tokens]))
-    if len(switched_tokens) > 1:
-        conditions.append(and_(*[combined_text.like(f"%{_escape_like(tok)}%", escape="\\") for tok in switched_tokens]))
-
-    # 2. Поиск по терминам, синонимам раскладки и транслитерации
-    for term in search_terms:
-        esc_term = _escape_like(term)
-        term_conds = [
-            norm_artist.like(f"%{esc_term}%", escape="\\"),
-            norm_title.like(f"%{esc_term}%", escape="\\"),
-            norm_album.like(f"%{esc_term}%", escape="\\"),
-            norm_lyrics.like(f"%{esc_term}%", escape="\\"),
-            combined_text.like(f"%{esc_term}%", escape="\\"),
-        ]
-        if is_postgres:
-            term_conds.append(func.word_similarity(term, combined_text) > 0.38)
-        conditions.append(or_(*term_conds))
-
-    # Релевантное ранжирование: точные совпадения по названию и артисту идут первыми
     score_clauses = [
         case((norm_artist.like(f"{esc_norm_q}%", escape="\\"), 100), else_=0),
         case((norm_artist.like(f"%{esc_norm_q}%", escape="\\"), 60), else_=0),
@@ -253,7 +271,6 @@ def search_tracks(
         case((combined_text.like(f"%{esc_norm_q}%", escape="\\"), 70), else_=0),
     ]
 
-    # Бонус за совпадение с инвертированной раскладкой
     if switched_q != norm_q:
         score_clauses.extend([
             case((norm_artist.like(f"{esc_switched_q}%", escape="\\"), 80), else_=0),
@@ -263,7 +280,6 @@ def search_tracks(
             case((combined_text.like(f"%{esc_switched_q}%", escape="\\"), 55), else_=0),
         ])
 
-    # Бонус за мульти-токенное попадание артист + название
     if len(raw_tokens) > 1:
         score_clauses.append(case((and_(*[combined_text.like(f"%{_escape_like(tok)}%", escape="\\") for tok in raw_tokens]), 120), else_=0))
     if len(switched_tokens) > 1:
@@ -272,7 +288,8 @@ def search_tracks(
     if is_postgres:
         score_clauses.append(func.word_similarity(norm_q, combined_text) * 35)
 
-    for term in search_terms:
+    flat_terms = extract_search_terms(query_str)
+    for term in flat_terms:
         esc_term = _escape_like(term)
         score_clauses.append(case((norm_artist.like(f"{esc_term}%", escape="\\"), 60), else_=0))
         score_clauses.append(case((norm_artist.like(f"%{esc_term}%", escape="\\"), 40), else_=0))
@@ -286,8 +303,13 @@ def search_tracks(
 
     query = (
         db.query(Track)
+        .options(
+            defer(Track.embedding_json),
+            defer(Track.lyrics_synced),
+            defer(Track.lyrics_plain),
+        )
         .filter(Track.is_discovery == False)
-        .filter(or_(*conditions))
+        .filter(or_(*match_branches))
     )
     if mood and mood not in ("default", "all"):
         query = apply_mood_filter(query, mood)
@@ -297,10 +319,10 @@ def search_tracks(
     elif sort == "oldest":
         query = query.order_by(Track.id.asc())
     elif sort == "title":
-        query = query.order_by(Track.title.asc(), Track.id.asc())
+        query = query.order_by(func.lower(Track.title).asc(), Track.id.asc())
     elif sort == "artist":
-        query = query.order_by(Track.artist.asc(), Track.id.asc())
+        query = query.order_by(func.lower(Track.artist).asc(), Track.id.asc())
     else:
-        query = query.order_by(rank_score.desc())
+        query = query.order_by(rank_score.desc(), Track.id.asc())
 
     return query.offset(safe_offset).limit(safe_limit).all()

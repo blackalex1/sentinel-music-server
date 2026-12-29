@@ -1,0 +1,35 @@
+<section id="viewPlaylists" data-ui="playlistsView.root" data-ui-kind="view" style="display: none;">
+  <div id="playlistsCatalogSection" data-ui="playlistsView.catalogSection" data-ui-kind="section">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; flex-wrap: wrap; gap: 16px;">
+      <div>
+        <h2 style="font-size: 1.5rem; font-weight: 800; margin: 0;">Плейлисты</h2>
+        <p style="font-size: 0.88rem; color: var(--text-muted); margin-top: 4px; margin-bottom: 0;">Ваши персональные плейлисты</p>
+      </div>
+      <button type="button" class="btn-primary" id="btnCreatePlaylistFromView" data-ui="playlistsView.createPlaylistBtn" data-ui-kind="action" data-ui-variant="primary">+ Создать плейлист</button>
+    </div>
+    <div id="playlistsGridContainer" data-ui="playlistsView.gridContainer" data-ui-kind="list" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 20px;"></div>
+  </div>
+
+  <div id="playlistDetailSection" data-ui="playlistsView.detailSection" data-ui-kind="section" style="display: none;">
+    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; flex-wrap: wrap; gap: 16px;">
+      <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
+        <button class="btn-secondary" id="btnBackToPlaylists" data-ui="playlistsView.backBtn" data-ui-kind="action" data-ui-variant="secondary" style="display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px;">
+          <span data-icon="chevronLeft" data-icon-size="16"></span> <span>Назад к плейлистам</span>
+        </button>
+        <h2 id="playlistDetailTitle" data-ui="playlistsView.detailTitle" data-ui-kind="text" style="font-size: 1.4rem; font-weight: 800; margin: 0;"></h2>
+        <button type="button" class="btn-icon" id="btnRenamePlaylist" data-ui="playlistsView.renameBtn" data-ui-kind="action" data-ui-variant="icon" title="Переименовать плейлист" aria-label="Переименовать плейлист">
+          <span data-icon="edit" data-icon-size="17"></span>
+        </button>
+      </div>
+      <div style="display: flex; gap: 8px;">
+        <button class="btn-primary" id="btnPlayAllPlaylist" data-ui="playlistsView.playAllBtn" data-ui-kind="action" data-ui-variant="primary">
+          <span data-icon="play" data-icon-size="16"></span> <span>Слушать всё</span>
+        </button>
+        <button class="btn-secondary" id="btnShufflePlaylist" data-ui="playlistsView.shuffleBtn" data-ui-kind="action" data-ui-variant="secondary">
+          <span data-icon="shuffle" data-icon-size="16"></span> <span>Перемешать</span>
+        </button>
+      </div>
+    </div>
+    <div class="track-table-container" id="playlistTracksContainer" data-ui="playlistsView.tracksContainer" data-ui-kind="list"></div>
+  </div>
+</section>

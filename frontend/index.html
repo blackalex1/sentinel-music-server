@@ -1,13 +1,16 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-theme-page="app">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sentinel Music — Фонотека и Поток</title>
-  <link rel="icon" type="image/svg+xml" href="img/logo.svg">
+  <link rel="icon" type="image/svg+xml" href="img/favicon.svg?v=2.2.0">
+  <link rel="icon" type="image/png" sizes="32x32" href="img/favicon-32x32.png?v=2.2.0">
+  <link rel="icon" href="favicon.ico?v=2.2.0" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="img/apple-touch-icon.png">
 
   <!-- Синхронная активация темы до первой отрисовки (Zero FOUC) -->
-  <script src="js/core/themeBoot.js?v=2.0.0"></script>
+  <script src="js/core/themeBoot.js?v=2.1.0"></script>
 
   <!-- Мгновенная проверка авторизации перед отрисовкой интерфейса -->
   <script type="module">
@@ -17,33 +20,33 @@
     }
   </script>
 
-  <!-- Шрифт Outfit и модульные стили Sentinel Design System -->
+  <!-- Шрифт Outfit и базовые стили темы по умолчанию (отключаются темой с replaceDefaultStyles) -->
   <link rel="stylesheet" href="libs/outfit/outfit.css">
-  <link rel="stylesheet" href="styles/variables.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/layout.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/header.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/sidebar.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/stream.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/tracklist.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/player.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/lyrics.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/queue.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/modals.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/track-versions.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/upload-modal.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/duplicates.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/notifications.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/expanded-player.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/equalizer.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/toast.css?v=2.0.0">
-  <link rel="stylesheet" href="styles/settings-view.css?v=2.0.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/variables.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/layout.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/header.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/sidebar.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/stream.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/tracklist.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/player.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/lyrics.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/queue.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/modals.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/track-versions.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/upload-modal.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/duplicates.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/notifications.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/expanded-player.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/equalizer.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/toast.css?v=2.1.0">
+  <link data-base-theme-stylesheet="true" rel="stylesheet" href="themes/obsidian-glass/css/settings-view.css?v=2.1.0">
 </head>
 <body>
 
   <!-- Корневая точка монтирования модульного интерфейса Sentinel Music -->
-  <div id="app"></div>
+  <div id="app" data-ui="app.root" data-ui-kind="container"></div>
 
   <!-- Модульный загрузчик приложения -->
-  <script type="module" src="js/app.js?v=2.0.0"></script>
+  <script type="module" src="js/app.js?v=2.1.0"></script>
 </body>
 </html>

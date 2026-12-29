@@ -88,10 +88,18 @@ class AudioFxEngine {
     this.limiterNode = null;
 
     // Состояние
+    this._isRemoteOverride = false;
+    this._listeners = [];
+    this._loadFromStorage();
+  }
+
+  _loadFromStorage() {
     this.isEnabled = localStorage.getItem('sentinel_eq_enabled') === 'true';
     this.currentPreset = localStorage.getItem('sentinel_eq_preset') || 'Обычный (Flat)';
-    this.bassBoostPercent = parseInt(localStorage.getItem('sentinel_eq_bass') || '0', 10);
-    this.currentLimiterMode = localStorage.getItem('sentinel_limiter_mode') || 'soft';
+    const rawBass = parseInt(localStorage.getItem('sentinel_eq_bass') || '0', 10);
+    this.bassBoostPercent = Number.isFinite(rawBass) ? Math.max(0, Math.min(100, rawBass)) : 0;
+    const savedLimiter = localStorage.getItem('sentinel_limiter_mode') || 'soft';
+    this.currentLimiterMode = LIMITER_MODES[savedLimiter] ? savedLimiter : 'soft';
 
     // Загрузка уровней полос
     let savedBands = null;
@@ -105,8 +113,6 @@ class AudioFxEngine {
     } else {
       this.bandLevels = (EQ_PRESETS[this.currentPreset] || [0, 0, 0, 0, 0]).slice();
     }
-
-    this._listeners = [];
   }
 
   init(audioCtx, inputNode, outputNode) {
@@ -216,9 +222,11 @@ class AudioFxEngine {
 
   setEnabled(enabled) {
     this.isEnabled = !!enabled;
-    localStorage.setItem('sentinel_eq_enabled', this.isEnabled ? 'true' : 'false');
-    this.applyEq();
-    this.applyBassBoost();
+    if (!this._isRemoteOverride) {
+      localStorage.setItem('sentinel_eq_enabled', this.isEnabled ? 'true' : 'false');
+      this.applyEq();
+      this.applyBassBoost();
+    }
     this._notify();
   }
 
@@ -228,16 +236,18 @@ class AudioFxEngine {
     this.bandLevels[index] = clamped;
     this.currentPreset = "Пользовательский";
 
-    localStorage.setItem('sentinel_eq_bands', JSON.stringify(this.bandLevels));
-    localStorage.setItem('sentinel_eq_preset', this.currentPreset);
+    if (!this._isRemoteOverride) {
+      localStorage.setItem('sentinel_eq_bands', JSON.stringify(this.bandLevels));
+      localStorage.setItem('sentinel_eq_preset', this.currentPreset);
 
-    if (this.audioCtx && this.eqNodes[index]) {
-      const now = this.audioCtx.currentTime;
-      const target = this.isEnabled ? clamped : 0.0;
-      try {
-        this.eqNodes[index].gain.setTargetAtTime(target, now, 0.03);
-      } catch (_) {
-        this.eqNodes[index].gain.value = target;
+      if (this.audioCtx && this.eqNodes[index]) {
+        const now = this.audioCtx.currentTime;
+        const target = this.isEnabled ? clamped : 0.0;
+        try {
+          this.eqNodes[index].gain.setTargetAtTime(target, now, 0.03);
+        } catch (_) {
+          this.eqNodes[index].gain.value = target;
+        }
       }
     }
     this._notify();
@@ -250,34 +260,90 @@ class AudioFxEngine {
     this.currentPreset = name;
     this.bandLevels = preset.slice();
 
-    localStorage.setItem('sentinel_eq_preset', name);
-    localStorage.setItem('sentinel_eq_bands', JSON.stringify(this.bandLevels));
-
-    this.applyEq();
+    if (!this._isRemoteOverride) {
+      localStorage.setItem('sentinel_eq_preset', name);
+      localStorage.setItem('sentinel_eq_bands', JSON.stringify(this.bandLevels));
+      this.applyEq();
+    }
     this._notify();
   }
 
   setBassBoost(percent) {
     const clamped = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
     this.bassBoostPercent = clamped;
-    localStorage.setItem('sentinel_eq_bass', clamped.toString());
-
-    this.applyBassBoost();
+    if (!this._isRemoteOverride) {
+      localStorage.setItem('sentinel_eq_bass', clamped.toString());
+      this.applyBassBoost();
+    }
     this._notify();
   }
 
   setLimiterMode(mode) {
     if (!LIMITER_MODES[mode]) mode = 'soft';
     this.currentLimiterMode = mode;
-    localStorage.setItem('sentinel_limiter_mode', mode);
-
-    this.applyLimiter();
+    if (!this._isRemoteOverride) {
+      localStorage.setItem('sentinel_limiter_mode', mode);
+      this.applyLimiter();
+    }
     this._notify();
   }
 
   resetToFlat() {
     this.setPreset("Обычный (Flat)");
     this.setBassBoost(0);
+  }
+
+  /**
+   * Включает режим отображения удалённого устройства без перезаписи локального localStorage и WebAudio-графа ПК.
+   */
+  applyRemoteState(remoteEq, remoteLimiter) {
+    this._isRemoteOverride = true;
+    if (remoteEq && typeof remoteEq === 'object') {
+      if (remoteEq.isEnabled !== undefined || remoteEq.enabled !== undefined) {
+        this.isEnabled = Boolean(remoteEq.isEnabled ?? remoteEq.enabled);
+      }
+      const preset = remoteEq.currentPreset ?? remoteEq.preset;
+      if (typeof preset === 'string' && preset.trim()) {
+        this.currentPreset = preset;
+      }
+      const bands = remoteEq.bandLevels ?? remoteEq.bands;
+      if (Array.isArray(bands) && bands.length > 0) {
+        this.bandLevels = [0, 1, 2, 3, 4].map((i) => {
+          const v = Number(bands[i]);
+          return Number.isFinite(v) ? Math.max(-12, Math.min(12, Math.round(v * 10) / 10)) : 0;
+        });
+      } else if (typeof preset === 'string' && EQ_PRESETS[preset]) {
+        this.bandLevels = EQ_PRESETS[preset].slice();
+      }
+      const bass = remoteEq.bassBoostPercent ?? remoteEq.bass_boost ?? remoteEq.bass_boost_percent;
+      if (bass !== undefined && bass !== null) {
+        this.bassBoostPercent = Math.max(0, Math.min(100, Math.round(Number(bass) || 0)));
+      }
+      const eqLimiter = remoteEq.currentLimiterMode ?? remoteEq.limiter_mode;
+      if (typeof eqLimiter === 'string' && LIMITER_MODES[eqLimiter]) {
+        this.currentLimiterMode = eqLimiter;
+      }
+    }
+    if (remoteLimiter) {
+      const mode = typeof remoteLimiter === 'string'
+        ? remoteLimiter
+        : (remoteLimiter.mode ?? remoteLimiter.currentLimiterMode);
+      if (typeof mode === 'string' && LIMITER_MODES[mode]) {
+        this.currentLimiterMode = mode;
+      }
+    }
+    this._notify();
+  }
+
+  /**
+   * Возвращает локальные настройки DSP ПК из localStorage и применяет их к Web Audio графу.
+   */
+  clearRemoteOverride() {
+    if (!this._isRemoteOverride) return;
+    this._isRemoteOverride = false;
+    this._loadFromStorage();
+    this.applyAll();
+    this._notify();
   }
 
   getState() {

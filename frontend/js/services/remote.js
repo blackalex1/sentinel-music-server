@@ -10,6 +10,7 @@ import { state, updateState } from '../core/state.js';
 import { getApiBase, getAuthToken, isTauri } from '../config.js';
 import { fetchWsTicket } from '../api.js';
 import { audioFx } from '../audioFx.js';
+import { ui } from '../../facade/index.js';
 
 let ws = null;
 let reconnectTimer = null;
@@ -21,6 +22,24 @@ let isApplyingRemoteState = false;
 let remoteProgressTimer = null;
 let remoteProgressAnchorMs = 0;
 let remoteProgressBaseSec = 0;
+let lastLocalFxInteractionAt = 0;
+
+function applyRemoteFxSnapshot(dev) {
+  if (!dev) return;
+  if (Date.now() - lastLocalFxInteractionAt < 1200) return;
+  if (dev.equalizer !== undefined || dev.limiter !== undefined) {
+    audioFx.applyRemoteState(dev.equalizer, dev.limiter);
+  }
+  if (dev.limiter && typeof dev.limiter === 'object' && typeof dev.limiter.is_loudness === 'boolean') {
+    const nextLoud = dev.limiter.is_loudness;
+    if (Boolean(state.isLoudnessNormalization) !== nextLoud) {
+      updateState('isLoudnessNormalization', nextLoud);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('loudness:changed', { detail: nextLoud }));
+      }
+    }
+  }
+}
 
 function stopRemoteProgressTicker() {
   if (remoteProgressTimer) {
@@ -229,7 +248,7 @@ export async function refreshDevicesHttp() {
  * @param {Object|null} device - объект устройства из availableDevices или null для возврата на этот компьютер
  */
 export function selectPlaybackDevice(device) {
-  const audio = typeof document !== 'undefined' ? document.getElementById('audioElement') : null;
+  const audio = typeof document !== 'undefined' ? ui.el('app.audioElement') : null;
   const previousRemote = state.selectedRemoteDevice;
 
   if (!device) {
@@ -241,6 +260,7 @@ export function selectPlaybackDevice(device) {
       sendRemoteCommand(previousRemote.id, 'PAUSE');
     }
     stopRemoteProgressTicker();
+    audioFx.clearRemoteOverride();
     updateState('selectedRemoteDevice', null);
     updateDeviceIndicatorsUI();
     window.dispatchEvent(new CustomEvent('sentinel:device-selected', { detail: null }));
@@ -266,6 +286,8 @@ export function selectPlaybackDevice(device) {
   // Переключаем selectedRemoteDevice до паузы локального <audio>,
   // чтобы асинхронное событие pause не перезаписало состояние нового устройства
   updateState('selectedRemoteDevice', targetDevice);
+  lastLocalFxInteractionAt = 0;
+  applyRemoteFxSnapshot(targetDevice);
   if (audio && !audio.paused) {
     audio.pause();
   }
@@ -395,14 +417,16 @@ export function syncRemoteStateToPlayerUI(dev) {
 
   if (typeof dev.is_shuffle === 'boolean') {
     updateState('isShuffle', dev.is_shuffle);
-    const btnShuffle = document.getElementById('btnShuffle');
+    const btnShuffle = ui.el('player.shuffleBtn');
     if (btnShuffle) btnShuffle.classList.toggle('active', dev.is_shuffle);
   }
   if (dev.repeat_mode && ['off', 'all', 'one'].includes(dev.repeat_mode)) {
     updateState('repeatMode', dev.repeat_mode);
-    const btnRepeat = document.getElementById('btnRepeat');
+    const btnRepeat = ui.el('player.repeatBtn');
     if (btnRepeat) btnRepeat.classList.toggle('active', dev.repeat_mode !== 'off');
   }
+
+  applyRemoteFxSnapshot(dev);
 
   if (state.selectedRemoteDevice && state.isPlaying) {
     startRemoteProgressTicker();
@@ -436,9 +460,9 @@ export function syncRemoteStateToPlayerUI(dev) {
  */
 export function updateDeviceIndicatorsUI() {
   const dev = state.selectedRemoteDevice;
-  const btn = document.getElementById('btnPlayerConnect');
-  const pill = document.getElementById('playerDevicePill');
-  const pillName = document.getElementById('playerDevicePillName');
+  const btn = ui.el('player.connectBtn');
+  const pill = ui.el('player.devicePill');
+  const pillName = ui.el('player.devicePillName');
 
   if (btn) {
     btn.classList.toggle('active', Boolean(dev));
@@ -508,7 +532,7 @@ export async function initRemoteConnect() {
       // Запрашиваем устройства сразу после подключения
       requestDevices();
 
-      const audio = document.getElementById('audioElement');
+      const audio = ui.el('app.audioElement');
       if (audio && !audio._remoteListenersAttached) {
         audio._remoteListenersAttached = true;
         audio.addEventListener('play', () => {
@@ -683,7 +707,7 @@ export function broadcastCurrentState(force = false) {
   if (state.selectedRemoteDevice) return; // Не перезаписываем статус удаленного устройства
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
-  const audio = document.getElementById('audioElement');
+  const audio = ui.el('app.audioElement');
   const now = Date.now();
 
   if (!force && now - lastProgressBroadcast < 1000) {
@@ -741,6 +765,9 @@ function updateConnectIndicatorUI(online) {
 
 // Слушатели событий плеера для автоматической синхронизации
 if (typeof window !== 'undefined') {
+  window.addEventListener('remote:mark-fx-interaction', () => {
+    lastLocalFxInteractionAt = Date.now();
+  });
   window.addEventListener('remote:send-command', (e) => {
     const { targetDeviceId, command, payload } = e.detail || {};
     if (targetDeviceId && command) {
@@ -778,7 +805,7 @@ if (typeof window !== 'undefined') {
   } catch (_) {}
 
   setInterval(() => {
-    const audio = document.getElementById('audioElement');
+    const audio = ui.el('app.audioElement');
     if (audio && !audio.paused && isConnected && !state.selectedRemoteDevice) {
       broadcastCurrentState(false);
     }

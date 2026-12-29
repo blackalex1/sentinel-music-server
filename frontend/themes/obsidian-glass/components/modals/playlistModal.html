@@ -1,0 +1,16 @@
+<div class="modal-overlay" id="playlistModal" data-ui="playlistModal.root" data-ui-kind="modal">
+  <div class="modal-card">
+    <h3 class="modal-title">Новый плейлист</h3>
+    <div class="modal-subtitle">Укажите название плейлиста</div>
+
+    <form id="playlistForm" data-ui="playlistModal.form" data-ui-kind="form">
+      <div class="form-group">
+        <input type="text" id="playlistTitleInput" data-ui="playlistModal.titleInput" data-ui-kind="field" data-ui-control="text" class="form-input" placeholder="Название плейлиста" required>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn-secondary" id="btnCancelPlaylistModal" data-ui="playlistModal.cancelBtn" data-ui-kind="action" data-ui-variant="secondary">Отмена</button>
+        <button type="submit" class="btn-primary">Создать</button>
+      </div>
+    </form>
+  </div>
+</div>

@@ -1,0 +1,117 @@
+<div class="modal-overlay" id="equalizerModal" data-ui="equalizerModal.root" data-ui-kind="modal">
+  <div class="modal-card modal-equalizer" data-ui="equalizerModal.card" data-ui-kind="container">
+    <div class="eq-modal-header">
+      <div class="eq-header-left">
+        <div class="eq-header-icon"><span data-icon="equalizer" data-icon-size="24"></span></div>
+        <div>
+          <h3 class="modal-title" style="margin-bottom: 2px;">Настройки звука и Эквалайзер</h3>
+          <div class="modal-subtitle" style="margin-bottom: 0;">Аппаратная DSP-обработка звука и нормализация EBU R128</div>
+        </div>
+      </div>
+      <div class="eq-header-right">
+        <label class="eq-switch-label" title="Включить или отключить эквалайзер">
+          <span class="eq-switch-text" id="eqPowerStatus" data-ui="equalizerModal.powerStatus" data-ui-kind="state">Включен</span>
+          <input type="checkbox" id="eqPowerToggle" data-ui="equalizerModal.powerToggle" data-ui-kind="field" data-ui-control="switch" class="eq-toggle-input" checked />
+          <span class="eq-toggle-slider"></span>
+        </label>
+        <button type="button" class="btn-icon-close" id="btnCloseEqualizerModal" data-ui="equalizerModal.closeBtn" data-ui-kind="action" data-ui-variant="icon" title="Закрыть (Esc)">
+          <span data-icon="close" data-icon-size="20"></span>
+        </button>
+      </div>
+    </div>
+
+    <div class="eq-modal-body">
+      <div class="eq-section eq-loudness-card">
+        <div class="eq-loudness-header">
+          <div class="eq-loudness-title-wrap">
+            <span class="eq-loudness-icon"><span data-icon="sliders" data-icon-size="18"></span></span>
+            <div>
+              <div class="eq-loudness-title">Нормализация громкости (EBU R128)</div>
+              <div class="eq-loudness-subtitle">Автоматическое выравнивание всех треков к единому уровню (-14 LUFS)</div>
+            </div>
+          </div>
+          <label class="eq-switch-label" title="Включить или отключить нормализацию громкости">
+            <span class="eq-switch-text" id="loudnessPowerStatus" data-ui="equalizerModal.loudnessStatus" data-ui-kind="state">Включена</span>
+            <input type="checkbox" id="loudnessPowerToggle" data-ui="equalizerModal.loudnessToggle" data-ui-kind="field" data-ui-control="switch" class="eq-toggle-input" checked />
+            <span class="eq-toggle-slider"></span>
+          </label>
+        </div>
+        <div class="eq-loudness-track-info">
+          <span class="eq-loudness-badge" id="loudnessTrackBadge" data-ui="equalizerModal.loudnessBadge" data-ui-kind="state">Текущий трек: без поправки</span>
+        </div>
+      </div>
+
+      <div class="eq-section">
+        <div class="eq-section-title">
+          <span>Пресеты эквалайзера</span>
+          <span class="eq-active-preset-badge" id="eqCurrentPresetLabel" data-ui="equalizerModal.currentPresetLabel" data-ui-kind="text">Обычный (Flat)</span>
+        </div>
+        <div class="eq-presets-chips" id="eqPresetsContainer" data-ui="equalizerModal.presetsContainer" data-ui-kind="list"></div>
+        <template data-ui="equalizerModal.presetChipTemplate" data-ui-kind="template">
+          <button type="button" class="eq-preset-chip" data-action="select-preset" data-slot="name"></button>
+        </template>
+      </div>
+
+      <div class="eq-section eq-console-wrapper">
+        <div class="eq-console-grid" data-ui="equalizerModal.bandsGrid" data-ui-kind="list"></div>
+        <template data-ui="equalizerModal.bandColTemplate" data-ui-kind="template">
+          <div class="eq-band-col" data-slot="col">
+            <span class="eq-band-db" data-slot="dbLabel">0.0 dB</span>
+            <div class="eq-fader-track">
+              <div class="eq-fader-ticks">
+                <span class="eq-tick tick-plus">+12</span>
+                <span class="eq-tick tick-zero">0</span>
+                <span class="eq-tick tick-minus">-12</span>
+              </div>
+              <input type="range" class="eq-fader-slider" data-slot="slider" min="-12" max="12" step="0.5" value="0" orient="vertical" />
+            </div>
+            <span class="eq-band-freq" data-slot="freqLabel"></span>
+            <span class="eq-band-name" data-slot="bandName"></span>
+          </div>
+        </template>
+      </div>
+
+      <div class="eq-section eq-bass-boost-section">
+        <div class="eq-bass-header">
+          <div class="eq-bass-title">
+            <span class="eq-bass-icon"><span data-icon="zap" data-icon-size="16"></span></span>
+            <span>Глубокий бас (Bass Boost @ 100 Hz)</span>
+          </div>
+          <span class="eq-bass-value" id="eqBassBoostVal" data-ui="equalizerModal.bassBoostVal" data-ui-kind="text">0% (0.0 dB)</span>
+        </div>
+        <div class="eq-bass-slider-wrapper">
+          <input type="range" id="eqBassBoostSlider" data-ui="equalizerModal.bassBoostSlider" data-ui-kind="field" data-ui-control="range" class="eq-horizontal-slider" min="0" max="100" step="1" value="0" />
+        </div>
+      </div>
+
+      <div class="eq-section eq-limiter-section">
+        <div class="eq-section-title">
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <span data-icon="sliders" data-icon-size="16"></span>
+            <span>Режим Лимитера (Dynamic Limiter &amp; Peak Protection)</span>
+          </div>
+          <span style="font-size: 0.75rem; color: var(--text-muted);">Защита от перегрузок и выравнивание динамики</span>
+        </div>
+        <div class="eq-limiter-grid" data-ui="equalizerModal.limiterGrid" data-ui-kind="list"></div>
+        <template data-ui="equalizerModal.limiterCardTemplate" data-ui-kind="template">
+          <div class="eq-limiter-card" data-action="select-limiter">
+            <div class="eq-limiter-card-header">
+              <span class="eq-limiter-card-name" data-slot="name"></span>
+              <span class="eq-limiter-badge" data-slot="badge"></span>
+            </div>
+            <div class="eq-limiter-card-desc" data-slot="desc"></div>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <div class="eq-modal-footer">
+      <button type="button" class="btn-secondary" id="btnResetEqFlat" data-ui="equalizerModal.resetFlatBtn" data-ui-kind="action" data-ui-variant="secondary">
+        <span data-icon="refresh" data-icon-size="15"></span> <span>Сбросить в Flat</span>
+      </button>
+      <button type="button" class="btn-primary" id="btnApplyEqClose" data-ui="equalizerModal.applyCloseBtn" data-ui-kind="action" data-ui-variant="primary">
+        Готово
+      </button>
+    </div>
+  </div>
+</div>

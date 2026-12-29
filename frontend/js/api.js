@@ -98,7 +98,7 @@ export async function fetchWsTicket() {
   return (data && data.ticket) ? data.ticket : '';
 }
 
-export async function fetchTracks(query = '', limit = 50, offset = 0, sort = 'recent', mood = null) {
+export async function fetchTracks(query = '', limit = 50, offset = 0, sort = 'recent', mood = null, options = {}) {
   const effectiveLimit = query ? Math.min(limit, 100) : limit;
   let path = query
     ? `/api/tracks/search?q=${encodeURIComponent(query)}&limit=${effectiveLimit}&offset=${offset}`
@@ -106,27 +106,30 @@ export async function fetchTracks(query = '', limit = 50, offset = 0, sort = 're
   if (mood && mood !== 'default') {
     path += `&mood=${encodeURIComponent(mood)}`;
   }
-  const res = await apiFetch(path);
+  const fetchOpts = options && options.signal ? { signal: options.signal } : {};
+  const res = await apiFetch(path, fetchOpts);
   if (!res.ok) return [];
   return res.json();
 }
 
-export async function fetchRecentTracks(limit = 50, mood = null, offset = 0) {
+export async function fetchRecentTracks(limit = 50, mood = null, offset = 0, options = {}) {
   let url = `/api/tracks/recent?limit=${limit}&offset=${offset}`;
   if (mood && mood !== 'default' && mood !== 'all') {
     url += `&mood=${encodeURIComponent(mood)}`;
   }
-  const res = await apiFetch(url);
+  const fetchOpts = options && options.signal ? { signal: options.signal } : {};
+  const res = await apiFetch(url, fetchOpts);
   if (!res.ok) return [];
   return res.json();
 }
 
-export async function fetchTracksCount(mood = null) {
+export async function fetchTracksCount(mood = null, options = {}) {
   let url = '/api/tracks/count';
   if (mood && mood !== 'default' && mood !== 'all') {
     url += `?mood=${encodeURIComponent(mood)}`;
   }
-  const res = await apiFetch(url);
+  const fetchOpts = options && options.signal ? { signal: options.signal } : {};
+  const res = await apiFetch(url, fetchOpts);
   if (!res.ok) return { count: 0 };
   return res.json();
 }
@@ -192,6 +195,7 @@ export async function fetchPlaylistDetails(playlistId) {
 export async function fetchStreamNext(optionsOrCurrentTrackId = null, moodEnergyFallback = null) {
   let url = '/api/stream/next';
   const params = [];
+  const defaultTz = typeof Date !== 'undefined' ? -new Date().getTimezoneOffset() : 0;
 
   if (typeof optionsOrCurrentTrackId === 'object' && optionsOrCurrentTrackId !== null) {
     const {
@@ -201,7 +205,9 @@ export async function fetchStreamNext(optionsOrCurrentTrackId = null, moodEnergy
       recentIds,
       discoveryRatio = 0.2,
       consecutiveArtist,
-      consecutiveCount
+      consecutiveCount,
+      skippedArtists,
+      tzOffsetMinutes = defaultTz
     } = optionsOrCurrentTrackId;
 
     if (currentTrackId) params.push(`current_track_id=${currentTrackId}`);
@@ -211,10 +217,19 @@ export async function fetchStreamNext(optionsOrCurrentTrackId = null, moodEnergy
     if (discoveryRatio !== undefined && discoveryRatio !== null) params.push(`discovery_ratio=${discoveryRatio}`);
     if (consecutiveArtist) params.push(`consecutive_artist=${encodeURIComponent(consecutiveArtist)}`);
     if (consecutiveCount) params.push(`consecutive_count=${consecutiveCount}`);
+    if (Array.isArray(skippedArtists) && skippedArtists.length > 0) {
+      params.push(`skipped_artists=${encodeURIComponent(skippedArtists.join(','))}`);
+    } else if (typeof skippedArtists === 'string' && skippedArtists.trim()) {
+      params.push(`skipped_artists=${encodeURIComponent(skippedArtists.trim())}`);
+    }
+    if (Number.isFinite(tzOffsetMinutes)) {
+      params.push(`tz_offset_minutes=${Math.trunc(tzOffsetMinutes)}`);
+    }
   } else {
     // Обратная совместимость для сигнатуры (currentTrackId, moodEnergy)
     if (optionsOrCurrentTrackId) params.push(`current_track_id=${optionsOrCurrentTrackId}`);
     if (moodEnergyFallback !== null && moodEnergyFallback !== undefined) params.push(`mood_energy=${moodEnergyFallback}`);
+    params.push(`tz_offset_minutes=${Math.trunc(defaultTz)}`);
   }
 
   if (params.length > 0) url += `?${params.join('&')}`;
@@ -292,8 +307,9 @@ export async function fetchWatcherStatus() {
   return res.json();
 }
 
-export async function fetchTrackCandidates(trackId, limit = 5) {
-  const res = await apiFetch(`/api/tracks/${trackId}/candidates?limit=${limit}`);
+export async function fetchTrackCandidates(trackId, limit = 5, options = {}) {
+  const fetchOpts = options && options.signal ? { signal: options.signal } : {};
+  const res = await apiFetch(`/api/tracks/${trackId}/candidates?limit=${limit}`, fetchOpts);
   if (!res.ok) return null;
   return res.json();
 }
@@ -411,10 +427,11 @@ export function uploadTrackFiles(fileList, onProgress = null) {
   });
 }
 
-export async function fetchDuplicates(query = '') {
+export async function fetchDuplicates(query = '', options = {}) {
   let url = '/api/tracks/duplicates';
   if (query) url += `?q=${encodeURIComponent(query)}`;
-  const res = await apiFetch(url);
+  const fetchOpts = options && options.signal ? { signal: options.signal } : {};
+  const res = await apiFetch(url, fetchOpts);
   if (!res.ok) return { total_groups: 0, total_extra_tracks: 0, potential_saved_bytes: 0, groups: [] };
   return res.json();
 }

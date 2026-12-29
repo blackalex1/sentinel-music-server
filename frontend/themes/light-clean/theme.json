@@ -1,0 +1,13 @@
+{
+  "id": "light-clean",
+  "name": "Light Clean",
+  "badge": "Светлая",
+  "description": "Воздушный светлый интерфейс для дневной работы и ярких экранов",
+  "isDark": false,
+  "swatches": ["#f1f5f9", "#4f46e5", "#0891b2"],
+  "mode": "overlay",
+  "replaceDefaultStyles": false,
+  "stylesheets": [
+    "themes/light-clean/css/theme.css"
+  ]
+}

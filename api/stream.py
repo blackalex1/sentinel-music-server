@@ -1,6 +1,6 @@
 import os
 import logging
-from typing import Optional, List
+from typing import Optional, List, Union
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -24,6 +24,9 @@ class PlaybackEventRequest(BaseModel):
     listened_duration: float = 0.0
     completed: bool = False
     skipped: bool = False
+    tz_offset_minutes: Optional[int] = None
+    skipped_artists: Optional[Union[List[str], str]] = None
+    consecutive_count: Optional[int] = None
 
 
 @router.get("/stream/next")

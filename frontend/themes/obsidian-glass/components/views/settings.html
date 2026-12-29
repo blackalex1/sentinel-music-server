@@ -1,0 +1,237 @@
+<div id="viewSettings" data-ui="settingsView.root" data-ui-kind="view" style="display: none;">
+  <div class="settings-screen-container">
+    <div class="settings-screen-header">
+      <div>
+        <h2 class="settings-screen-title">
+          <span data-icon="settings" data-icon-size="24"></span>
+          <span>Параметры и Безопасность</span>
+        </h2>
+        <div class="settings-screen-subtitle">Управление профилем, пользователями, сетевыми подключениями и SSL</div>
+      </div>
+    </div>
+
+    <div class="settings-grid">
+      <!-- 0. Карточка темы оформления -->
+      <div class="settings-card settings-card-wide" id="screenAppearanceCard" data-ui="settingsView.appearanceCard" data-ui-kind="section">
+        <div class="settings-card-header">
+          <div class="settings-card-header-left">
+            <div class="settings-card-icon"><span data-icon="palette" data-icon-size="20"></span></div>
+            <div>
+              <h3 class="settings-card-title">Тема оформления</h3>
+              <div class="settings-card-desc">Мгновенное переключение тем и HTML-скинов Sentinel Design System из папки <code>themes/</code></div>
+            </div>
+          </div>
+          <span class="theme-mode-badge" id="themeModeBadge" data-ui="settingsView.themeModeBadge" data-ui-kind="state">DARK</span>
+        </div>
+
+        <div class="theme-selector-grid" id="settingsThemeGrid" data-ui="settingsView.themeGrid" data-ui-kind="list" role="radiogroup" aria-label="Выбор темы оформления"></div>
+
+        <template data-ui="settingsView.themeCardTemplate" data-ui-kind="template">
+          <button type="button" class="theme-option-card" data-action="select-theme" role="radio">
+            <div class="theme-option-head">
+              <div class="theme-option-swatches" data-slot="swatches"></div>
+              <span class="theme-option-pill" data-slot="pill"></span>
+            </div>
+            <div class="theme-option-title-row">
+              <span class="theme-option-name" data-slot="name"></span>
+              <span class="theme-option-id" data-slot="id"></span>
+            </div>
+            <div class="theme-option-desc" data-slot="description"></div>
+          </button>
+        </template>
+      </div>
+
+      <!-- 1. Карточка профиля -->
+      <div class="settings-card">
+        <div class="settings-card-header">
+          <div class="settings-card-header-left">
+            <div class="settings-card-icon"><span data-icon="music" data-icon-size="20"></span></div>
+            <div>
+              <h3 class="settings-card-title">Мой профиль</h3>
+              <div class="settings-card-desc">Изменение имени пользователя и пароля текущей учетной записи</div>
+            </div>
+          </div>
+        </div>
+
+        <form id="screenProfileForm" data-ui="settingsView.profileForm" data-ui-kind="form">
+          <div class="form-group">
+            <label class="form-label" for="screenCurrentPassword">Текущий пароль *</label>
+            <input type="password" id="screenCurrentPassword" data-ui="settingsView.currentPasswordInput" data-ui-kind="field" data-ui-control="password" class="form-input" placeholder="Введите текущий пароль для подтверждения" required>
+          </div>
+
+          <div class="settings-form-row">
+            <div class="form-group" style="flex: 1;">
+              <label class="form-label" for="screenNewUsername">Новый логин</label>
+              <input type="text" id="screenNewUsername" data-ui="settingsView.newUsernameInput" data-ui-kind="field" data-ui-control="text" class="form-input" placeholder="Оставьте пустым, если не меняется">
+            </div>
+            <div class="form-group" style="flex: 1;">
+              <label class="form-label" for="screenNewPassword">Новый пароль</label>
+              <input type="password" id="screenNewPassword" data-ui="settingsView.newPasswordInput" data-ui-kind="field" data-ui-control="password" class="form-input" placeholder="Оставьте пустым, если не меняется">
+            </div>
+          </div>
+
+          <div style="display: flex; justify-content: flex-end; margin-top: 10px;">
+            <button type="submit" class="btn-primary" style="padding: 8px 18px;">Сохранить профиль</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- 2. Карточка сетевого подключения и Android -->
+      <div class="settings-card">
+        <div class="settings-card-header">
+          <div class="settings-card-header-left">
+            <div class="settings-card-icon"><span data-icon="cast" data-icon-size="20"></span></div>
+            <div>
+              <h3 class="settings-card-title">Подключение и Приложение</h3>
+              <div class="settings-card-desc">Адрес сервера для веб-клиента и сопряжение с мобильным приложением</div>
+            </div>
+          </div>
+        </div>
+
+        <form id="screenServerHostForm" data-ui="settingsView.serverHostForm" data-ui-kind="form">
+          <div class="form-group">
+            <label class="form-label" for="screenServerHostInput">URL сервера</label>
+            <input type="text" id="screenServerHostInput" data-ui="settingsView.serverHostInput" data-ui-kind="field" data-ui-control="url" class="form-input" placeholder="http://192.168.1.100:8000" required>
+          </div>
+
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 12px; gap: 12px; flex-wrap: wrap;">
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <button type="button" class="btn-secondary" id="btnScreenOpenQr" data-ui="settingsView.openQrBtn" data-ui-kind="action" data-ui-variant="secondary" style="display: inline-flex; align-items: center; gap: 8px;">
+                <span data-icon="qr" data-icon-size="16"></span> <span>Показать QR-код сопряжения</span>
+              </button>
+              <button type="button" class="settings-btn" id="sentinelConnectBadge" data-ui="settingsView.connectBadge" data-ui-kind="action" data-ui-variant="icon" title="Sentinel Connect (Управление с телефона)" style="width: 36px; height: 36px;">
+                <span data-icon="cast" data-icon-size="18"></span>
+              </button>
+            </div>
+            <button type="submit" class="btn-primary">Сохранить URL</button>
+          </div>
+        </form>
+
+        <div id="settingsPluginExtensions" data-ui="settingsView.pluginExtensions" data-ui-kind="container"></div>
+      </div>
+
+      <!-- Карточка обновления программы (GitHub) -->
+      <div class="settings-card" id="screenAppUpdateCard" data-ui="settingsView.appUpdateCard" data-ui-kind="section">
+        <div class="settings-card-header">
+          <div class="settings-card-header-left">
+            <div class="settings-card-icon" style="color: var(--accent-cyan);"><span data-icon="download" data-icon-size="20"></span></div>
+            <div>
+              <h3 class="settings-card-title">Обновление программы</h3>
+              <div class="settings-card-desc">Проверка доступности свежих версий приложения на GitHub</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-update-box">
+          <div class="settings-update-row">
+            <div>
+              <div class="settings-update-version">
+                Установленная версия: <span id="appCurrentVersionText" data-ui="settingsView.currentVersionText" data-ui-kind="text">v0.0.2</span>
+              </div>
+              <div id="appUpdateStatusText" data-ui="settingsView.updateStatusText" data-ui-kind="text" class="settings-update-status">
+                Нажмите «Проверить обновления» для связи с GitHub.
+              </div>
+            </div>
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <button type="button" class="btn-secondary" id="btnCheckAppUpdate" data-ui="settingsView.checkUpdateBtn" data-ui-kind="action" data-ui-variant="secondary" data-ui-size="sm" style="padding: 8px 16px; font-size: 0.85rem;">
+                Проверить обновления
+              </button>
+              <button type="button" id="btnDownloadAppUpdate" data-ui="settingsView.downloadUpdateBtn" data-ui-kind="action" data-ui-variant="primary" data-ui-size="sm" class="btn-primary" style="display: none; padding: 8px 18px; font-size: 0.85rem; align-items: center; gap: 6px; cursor: pointer;">
+                Скачать с GitHub
+              </button>
+            </div>
+          </div>
+          <div id="appUpdateNotes" data-ui="settingsView.updateNotes" data-ui-kind="container" class="settings-update-notes"></div>
+        </div>
+      </div>
+
+      <!-- 3. Карточка SSL / HTTPS (Доступна администратору) -->
+      <div class="settings-card" id="screenSslCard" data-ui="settingsView.sslCard" data-ui-kind="section" style="display: none;">
+        <div class="settings-card-header">
+          <div class="settings-card-header-left">
+            <div class="settings-card-icon" style="color: var(--accent-green);"><span data-icon="checkCircle" data-icon-size="20"></span></div>
+            <div>
+              <h3 class="settings-card-title">Безопасность SSL / HTTPS</h3>
+              <div class="settings-card-desc">Выпуск доверенного сертификата Let's Encrypt (ACME) или самоподписанного</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ssl-status-banner" id="screenSslBanner" data-ui="settingsView.sslBanner" data-ui-kind="container">
+          <div class="status-dot" id="screenSslDot" data-ui="settingsView.sslDot" data-ui-kind="state"></div>
+          <div id="screenSslStatusText" data-ui="settingsView.sslStatusText" data-ui-kind="text">Проверка статуса сертификата...</div>
+        </div>
+
+        <form id="screenSslForm" data-ui="settingsView.sslForm" data-ui-kind="form" style="margin-top: 14px;">
+          <div class="settings-form-row">
+            <div class="form-group" style="flex: 2;">
+              <label class="form-label" for="screenSslDomain">Доменное имя (FQDN)</label>
+              <input type="text" id="screenSslDomain" data-ui="settingsView.sslDomainInput" data-ui-kind="field" data-ui-control="text" class="form-input" placeholder="music.example.com" required>
+            </div>
+            <div class="form-group" style="flex: 2;">
+              <label class="form-label" for="screenSslEmail">Email для Let's Encrypt</label>
+              <input type="email" id="screenSslEmail" data-ui="settingsView.sslEmailInput" data-ui-kind="field" data-ui-control="email" class="form-input" placeholder="admin@example.com">
+            </div>
+          </div>
+
+          <div style="margin: 10px 0 16px 0;">
+            <label style="font-size: 0.85rem; color: var(--text-muted); display: inline-flex; align-items: center; gap: 8px; cursor: pointer;">
+              <input type="checkbox" id="screenSslSelfSigned" data-ui="settingsView.sslSelfSignedCheckbox" data-ui-kind="field" data-ui-control="checkbox">
+              <span>Самоподписанный сертификат (для IP / локальной сети LAN без внешнего домена)</span>
+            </label>
+          </div>
+
+          <div style="display: flex; justify-content: flex-end;">
+            <button type="submit" class="btn-primary" id="btnSubmitSsl" data-ui="settingsView.sslSubmitBtn" data-ui-kind="action" data-ui-variant="primary">Выпустить SSL сертификат</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- 4. Карточка пользователей системы (Доступна администратору) -->
+      <div class="settings-card settings-card-wide" id="screenAdminUsersCard" data-ui="settingsView.adminUsersCard" data-ui-kind="section" style="display: none;">
+        <div class="settings-card-header">
+          <div class="settings-card-icon" style="color: var(--primary);"><span data-icon="copy" data-icon-size="20"></span></div>
+          <div style="flex: 1;">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <div>
+                <h3 class="settings-card-title">Пользователи системы</h3>
+                <div class="settings-card-desc">Создание учетных записей слушателей и разграничение прав доступа</div>
+              </div>
+              <button type="button" class="btn-secondary" id="btnScreenToggleAddUser" data-ui="settingsView.toggleAddUserBtn" data-ui-kind="action" data-ui-variant="secondary" data-ui-size="sm" style="padding: 6px 14px; font-size: 0.82rem;">
+                + Добавить пользователя
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <form id="screenAdminCreateUserForm" data-ui="settingsView.createUserForm" data-ui-kind="form" class="settings-create-user-form">
+          <h4 style="margin: 0 0 10px 0; font-size: 0.88rem; font-weight: 600;">Создать аккаунт</h4>
+          <div class="settings-form-row">
+            <div class="form-group" style="flex: 1;">
+              <label class="form-label" for="screenNewUserLogin">Логин *</label>
+              <input type="text" id="screenNewUserLogin" data-ui="settingsView.newUserLoginInput" data-ui-kind="field" data-ui-control="text" class="form-input" placeholder="Логин от 3 символов" required>
+            </div>
+            <div class="form-group" style="flex: 1;">
+              <label class="form-label" for="screenNewUserPassword">Пароль *</label>
+              <input type="password" id="screenNewUserPassword" data-ui="settingsView.newUserPasswordInput" data-ui-kind="field" data-ui-control="password" class="form-input" placeholder="Пароль от 4 символов" required>
+            </div>
+          </div>
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 6px;">
+            <label style="font-size: 0.82rem; color: var(--text-muted); display: inline-flex; align-items: center; gap: 6px; cursor: pointer;">
+              <input type="checkbox" id="screenNewUserIsAdmin" data-ui="settingsView.newUserIsAdminCheckbox" data-ui-kind="field" data-ui-control="checkbox">
+              <span>Права администратора</span>
+            </label>
+            <div style="display: flex; gap: 8px;">
+              <button type="button" class="btn-secondary" id="btnScreenCancelAddUser" data-ui="settingsView.cancelAddUserBtn" data-ui-kind="action" data-ui-variant="secondary" data-ui-size="sm" style="padding: 6px 12px; font-size: 0.82rem;">Отмена</button>
+              <button type="submit" class="btn-primary" style="padding: 6px 16px; font-size: 0.82rem;">Создать</button>
+            </div>
+          </div>
+        </form>
+
+        <div id="screenAdminUsersList" data-ui="settingsView.usersList" data-ui-kind="list" class="settings-users-list">
+          <div style="text-align: center; color: var(--text-muted); padding: 16px;">Загрузка пользователей...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

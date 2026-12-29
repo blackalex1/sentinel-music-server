@@ -13,14 +13,15 @@ import { state } from '../core/state.js';
 import { sendReaction } from '../api.js';
 import { icon } from '../core/icons.js';
 import { showToast } from './toast.js';
+import { ui } from '../../facade/index.js';
 
 /**
  * Синхронизирует визуальное и внутреннее состояние лайка/дизлайка трека во всем приложении.
  */
 export function syncTrackReactionUI(trackId, isLiked, isDisliked = false) {
   if (trackId === null || trackId === undefined || isNaN(Number(trackId)) || Number(trackId) <= 0) {
-    const btnLike = document.getElementById('btnPlayerLike');
-    const btnDislike = document.getElementById('btnPlayerDislike');
+    const btnLike = ui.el('player.likeBtn');
+    const btnDislike = ui.el('player.dislikeBtn');
     if (btnLike) {
       btnLike.classList.remove('active');
       btnLike.innerHTML = icon('heart', { size: 18 });
@@ -70,14 +71,14 @@ export function syncTrackReactionUI(trackId, isLiked, isDisliked = false) {
 
   // 3. Нижняя панель плеера (Bottom Player Bar)
   if (state.currentTrack && Number(state.currentTrack.id) === tId) {
-    const btnPlayerLike = document.getElementById('btnPlayerLike');
+    const btnPlayerLike = ui.el('player.likeBtn');
     if (btnPlayerLike) {
       btnPlayerLike.classList.toggle('liked', likedBool);
       btnPlayerLike.innerHTML = likedBool
         ? icon('heartFilled', { size: 18, className: 'icon-liked' })
         : icon('heart', { size: 18 });
     }
-    const btnPlayerDislike = document.getElementById('btnPlayerDislike');
+    const btnPlayerDislike = ui.el('player.dislikeBtn');
     if (btnPlayerDislike) {
       btnPlayerDislike.classList.toggle('disliked', dislikedBool);
     }
@@ -85,14 +86,14 @@ export function syncTrackReactionUI(trackId, isLiked, isDisliked = false) {
 
   // 4. Полноэкранный плеер (Expanded Player)
   if (state.currentTrack && Number(state.currentTrack.id) === tId) {
-    const btnExpandedLike = document.getElementById('btnExpandedLike');
+    const btnExpandedLike = ui.el('expandedPlayer.likeBtn');
     if (btnExpandedLike) {
       btnExpandedLike.classList.toggle('liked', likedBool);
       btnExpandedLike.innerHTML = likedBool
         ? icon('heartFilled', { size: 22, className: 'icon-liked' })
         : icon('heart', { size: 22 });
     }
-    const btnExpandedDislike = document.getElementById('btnExpandedDislike');
+    const btnExpandedDislike = ui.el('expandedPlayer.dislikeBtn');
     if (btnExpandedDislike) {
       btnExpandedDislike.classList.toggle('disliked', dislikedBool);
     }
@@ -100,7 +101,7 @@ export function syncTrackReactionUI(trackId, isLiked, isDisliked = false) {
 
   // 5. Карточка текущего трека в «Потоке»
   if (state.currentTrack && Number(state.currentTrack.id) === tId) {
-    const btnStreamLike = document.getElementById('btnStreamLike');
+    const btnStreamLike = ui.el('streamView.npLikeBtn');
     if (btnStreamLike) {
       btnStreamLike.classList.toggle('liked', likedBool);
       btnStreamLike.innerHTML = likedBool

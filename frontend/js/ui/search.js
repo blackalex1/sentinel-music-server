@@ -10,17 +10,21 @@ import { state, updateState } from '../core/state.js';
 import { fetchTracks, searchCandidates, downloadCandidate } from '../api.js';
 import { icon } from '../core/icons.js';
 import { showToast, escapeHtml } from './toast.js';
-import { stopCandidatePreview, toggleCandidatePreview, isCandidatePreviewSupported, isCandidatePlaying } from '../candidatePreview.js';
+import { formatTime } from '../player.js';
+import { stopCandidatePreview, toggleCandidatePreview, isCandidatePreviewSupported, isCandidatePlaying, parseCandidateDuration } from '../candidatePreview.js';
 import {
   disconnectTracksScrollObserver,
   setHasMoreLibraryTracks,
   renderTracksTable,
-  loadLibraryTracks
+  loadLibraryTracks,
+  getCurrentLibraryMood
 } from './trackList.js';
 import { switchView } from './navigation.js';
+import { ui } from '../../facade/index.js';
 
 let searchTimer = null;
 let currentSearchId = 0;
+let libraryAbortController = null;
 let candidateAbortController = null;
 
 let activeSearchTab = 'library'; // 'library' | 'network'
@@ -30,105 +34,132 @@ let currentCandidates = [];
 let isSearchingCandidates = false;
 
 export function setupSearch() {
-  const input = document.getElementById('searchInput');
-  const clearBtn = document.getElementById('searchClear');
+  const input = ui.el('header.searchInput');
+  const clearBtn = ui.el('header.searchClear');
 
   if (!input) return;
 
   async function executeSearch(query) {
+    const trimmed = (query || '').trim();
     const searchId = ++currentSearchId;
-    updateState('searchQuery', query);
-    updateState('activePlaylist', null); // Поиск выполняется по всей медиатеке, сбрасываем контекст плейлиста
-    disconnectTracksScrollObserver();
 
+    if (libraryAbortController) {
+      libraryAbortController.abort();
+      libraryAbortController = null;
+    }
     if (candidateAbortController) {
       candidateAbortController.abort();
       candidateAbortController = null;
     }
+
+    if (trimmed.length === 0) {
+      updateState('searchQuery', '');
+      updateState('activePlaylist', null);
+      disconnectTracksScrollObserver();
+      stopCandidatePreview();
+      handleClearSearch();
+      return;
+    }
+
+    // Единый порог поиска: минимум 2 символа
+    if (trimmed.length < 2) {
+      updateState('searchQuery', trimmed);
+      return;
+    }
+
+    updateState('searchQuery', trimmed);
+    updateState('activePlaylist', null);
+    disconnectTracksScrollObserver();
     stopCandidatePreview();
 
-    if (query.length > 0) {
-      setHasMoreLibraryTracks(false);
-      if (state.currentView !== 'tracks') {
-        switchView('tracks', false);
-      }
+    setHasMoreLibraryTracks(false);
+    if (state.currentView !== 'tracks') {
+      switchView('tracks', false);
+    }
 
-      const titleEl = document.getElementById('tracksViewTitle');
-      if (titleEl) {
-        titleEl.textContent = `Результаты поиска: «${query}»`;
-      }
+    ui.setText('tracksView.title', `Результаты поиска: «${trimmed}»`);
 
-      const useHybridPlugin = Boolean(window.__sentinelHybridSearchPluginActive);
+    const useHybridPlugin = Boolean(window.__sentinelHybridSearchPluginActive);
 
-      // Показываем контейнер переключения вкладок поиска
-      currentLibraryResults = [];
-      currentCandidates = [];
-      activeSearchTab = 'library';
-      activeCandidateFilter = 'all';
-      isSearchingCandidates = !useHybridPlugin && query.trim().length >= 2;
+    currentLibraryResults = [];
+    currentCandidates = [];
+    activeSearchTab = 'library';
+    activeCandidateFilter = 'all';
+    isSearchingCandidates = !useHybridPlugin;
 
-      if (useHybridPlugin) {
-        const builtinTabs = document.getElementById('searchTabsBar');
-        const builtinCandView = document.getElementById('searchCandidatesView');
-        if (builtinTabs) builtinTabs.style.display = 'none';
-        if (builtinCandView) builtinCandView.style.display = 'none';
-        const tableEl = document.getElementById('tracksTableContainer');
-        if (tableEl) tableEl.style.display = 'block';
-      } else {
-        renderSearchTabsBar(query);
-        showTabContent();
-      }
-
-      // 1. Поиск по локальной фонотеке
-      const localPromise = fetchTracks(query, 100, 0).then((results) => {
-        if (searchId !== currentSearchId) return;
-        currentLibraryResults = results || [];
-        updateState('tracks', currentLibraryResults);
-        renderTracksTable(currentLibraryResults, 'tracksTableContainer');
-        if (useHybridPlugin) {
-          window.dispatchEvent(new CustomEvent('search:performed', {
-            detail: { query, localResults: currentLibraryResults }
-          }));
-        } else {
-          renderSearchTabsBar(query);
-        }
-      });
-
-      // 2. Поиск по внешним источникам сервера (если плагин гибридного поиска не активен)
-      let networkPromise = Promise.resolve();
-      if (!useHybridPlugin && query.trim().length >= 2) {
-        candidateAbortController = new AbortController();
-        networkPromise = searchCandidates('', '', query.trim(), 20, {
-          signal: candidateAbortController.signal
-        }).then((data) => {
-          if (searchId !== currentSearchId) return;
-          isSearchingCandidates = false;
-          currentCandidates = (data && data.candidates) ? data.candidates : [];
-
-          // Если в фонотеке ничего не найдено, а в сети найдены треки — автоматически переключаем на «В сети»
-          if (currentLibraryResults.length === 0 && currentCandidates.length > 0 && activeSearchTab === 'library') {
-            activeSearchTab = 'network';
-            showTabContent();
-          }
-
-          renderSearchTabsBar(query);
-          if (activeSearchTab === 'network') {
-            renderCandidatesList();
-          }
-        }).catch((err) => {
-          if (err.name === 'AbortError') return;
-          if (searchId !== currentSearchId) return;
-          isSearchingCandidates = false;
-          renderSearchTabsBar(query);
-        });
-      } else {
-        isSearchingCandidates = false;
-        renderSearchTabsBar(query);
-      }
-
-      await Promise.all([localPromise, networkPromise]);
+    if (useHybridPlugin) {
+      ui.hide('tracksView.searchTabsBar');
+      ui.hide('tracksView.searchCandidatesView');
+      ui.show('tracksView.tableContainer', { display: 'block' });
     } else {
-      handleClearSearch();
+      renderSearchTabsBar(trimmed);
+      showTabContent();
+    }
+
+    const libMood = getCurrentLibraryMood();
+    const effectiveMood = (libMood && libMood !== 'all') ? libMood : null;
+    libraryAbortController = new AbortController();
+
+    const localPromise = fetchTracks(trimmed, 100, 0, 'relevance', effectiveMood, {
+      signal: libraryAbortController.signal
+    }).then((results) => {
+      if (searchId !== currentSearchId) return;
+      currentLibraryResults = results || [];
+      updateState('tracks', currentLibraryResults);
+      renderTracksTable(currentLibraryResults, 'tracksTableContainer');
+      if (useHybridPlugin) {
+        window.dispatchEvent(new CustomEvent('search:performed', {
+          detail: { query: trimmed, localResults: currentLibraryResults }
+        }));
+      } else {
+        renderSearchTabsBar(trimmed);
+      }
+    }).catch((err) => {
+      if (err && err.name === 'AbortError') return;
+      if (searchId !== currentSearchId) return;
+      console.warn('[Search] Ошибка поиска в фонотеке:', err);
+      currentLibraryResults = [];
+      renderTracksTable([], 'tracksTableContainer');
+      if (!useHybridPlugin) {
+        renderSearchTabsBar(trimmed);
+      }
+    });
+
+    let networkPromise = Promise.resolve();
+    if (!useHybridPlugin) {
+      candidateAbortController = new AbortController();
+      networkPromise = searchCandidates('', '', trimmed, 20, {
+        signal: candidateAbortController.signal
+      }).then((data) => {
+        if (searchId !== currentSearchId) return;
+        isSearchingCandidates = false;
+        currentCandidates = (data && data.candidates) ? data.candidates : [];
+
+        if (currentLibraryResults.length === 0 && currentCandidates.length > 0 && activeSearchTab === 'library') {
+          activeSearchTab = 'network';
+          showTabContent();
+        }
+
+        renderSearchTabsBar(trimmed);
+        if (activeSearchTab === 'network') {
+          renderCandidatesList();
+        }
+      }).catch((err) => {
+        if (err && err.name === 'AbortError') return;
+        if (searchId !== currentSearchId) return;
+        isSearchingCandidates = false;
+        renderSearchTabsBar(trimmed);
+      });
+    } else {
+      isSearchingCandidates = false;
+    }
+
+    try {
+      await Promise.all([localPromise, networkPromise]);
+    } catch (err) {
+      if (!err || err.name !== 'AbortError') {
+        console.warn('[Search] Ошибка выполнения поиска:', err);
+      }
     }
   }
 
@@ -144,33 +175,24 @@ export function setupSearch() {
     activeCandidateFilter = 'all';
     isSearchingCandidates = false;
 
-    const titleEl = document.getElementById('tracksViewTitle');
-    if (titleEl) {
-      titleEl.textContent = 'Коллекция треков';
-    }
-
-    const tabsBar = document.getElementById('searchTabsBar');
-    if (tabsBar) tabsBar.style.display = 'none';
-
-    const candView = document.getElementById('searchCandidatesView');
-    if (candView) candView.style.display = 'none';
-
-    const moodBar = document.getElementById('tracksMoodBar');
-    if (moodBar) moodBar.style.display = 'flex';
-
-    const tableEl = document.getElementById('tracksTableContainer');
-    if (tableEl) tableEl.style.display = 'block';
-
-    const sentinel = document.getElementById('tracksScrollSentinel');
-    if (sentinel) sentinel.style.display = 'none';
+    ui.setText('tracksView.title', 'Коллекция треков');
+    ui.hide('tracksView.searchTabsBar');
+    ui.hide('tracksView.searchCandidatesView');
+    ui.show('tracksView.moodBar', { display: 'flex' });
+    ui.show('tracksView.tableContainer', { display: 'block' });
+    ui.hide('tracksView.scrollSentinel');
 
     window.dispatchEvent(new CustomEvent('search:cleared'));
     loadLibraryTracks(true);
   }
 
   function renderSearchTabsBar(query) {
-    const tabsBar = document.getElementById('searchTabsBar');
+    const tabsBar = ui.el('tracksView.searchTabsBar');
     if (!tabsBar) return;
+    if (window.__sentinelHybridSearchPluginActive) {
+      tabsBar.style.display = 'none';
+      return;
+    }
 
     tabsBar.style.display = 'flex';
 
@@ -218,29 +240,34 @@ export function setupSearch() {
   }
 
   function showTabContent() {
-    const moodBar = document.getElementById('tracksMoodBar');
-    const tableEl = document.getElementById('tracksTableContainer');
-    const candView = document.getElementById('searchCandidatesView');
-    const sentinel = document.getElementById('tracksScrollSentinel');
+    if (window.__sentinelHybridSearchPluginActive) {
+      ui.hide('tracksView.searchCandidatesView');
+      ui.show('tracksView.tableContainer', { display: 'block' });
+      return;
+    }
 
     if (activeSearchTab === 'library') {
-      if (moodBar) moodBar.style.display = 'flex';
-      if (tableEl) tableEl.style.display = 'block';
-      if (candView) candView.style.display = 'none';
+      ui.show('tracksView.moodBar', { display: 'flex' });
+      ui.show('tracksView.tableContainer', { display: 'block' });
+      ui.hide('tracksView.searchCandidatesView');
     } else {
-      if (moodBar) moodBar.style.display = 'none';
-      if (tableEl) tableEl.style.display = 'none';
-      if (sentinel) sentinel.style.display = 'none';
-      if (candView) {
-        candView.style.display = 'block';
+      ui.hide('tracksView.moodBar');
+      ui.hide('tracksView.tableContainer');
+      ui.hide('tracksView.scrollSentinel');
+      if (ui.exists('tracksView.searchCandidatesView')) {
+        ui.show('tracksView.searchCandidatesView', { display: 'block' });
         renderCandidatesList();
       }
     }
   }
 
   function renderCandidatesList() {
-    const candView = document.getElementById('searchCandidatesView');
+    const candView = ui.el('tracksView.searchCandidatesView');
     if (!candView) return;
+    if (window.__sentinelHybridSearchPluginActive) {
+      candView.style.display = 'none';
+      return;
+    }
 
     if (isSearchingCandidates && currentCandidates.length === 0) {
       candView.innerHTML = `
@@ -307,14 +334,24 @@ export function setupSearch() {
 
     let cardsHtml = `<div class="candidates-list">`;
     filtered.forEach((cand, idx) => {
-      const isFlac = cand.format === 'flac' || (cand.version_type && cand.version_type.includes('flac'));
-      const badgeClass = isFlac ? 'badge-flac' : 'badge-mp3';
+      const fmt = (cand.format || 'mp3').toLowerCase();
+      const vtype = (cand.version_type || '').toLowerCase();
+      const isLossless = ['flac', 'wav', 'alac', 'aiff'].includes(fmt) || vtype.includes('flac') || vtype.includes('lossless');
+      const badgeClass = isLossless ? 'badge-flac' : 'badge-mp3';
       const bitrateVal = Number(cand.bitrate);
-      const badgeText = isFlac ? 'FLAC Lossless' : `${Number.isFinite(bitrateVal) && bitrateVal > 0 ? bitrateVal : 320} kbps`;
-      const durationText = cand.duration ? ` • ${icon('clock', { size: 13 })} ${escapeHtml(cand.duration)}` : '';
+      const fmtUpper = fmt.toUpperCase();
+      const badgeText = isLossless
+        ? `${fmtUpper} Lossless`
+        : (Number.isFinite(bitrateVal) && bitrateVal > 0 ? `${fmtUpper} ${bitrateVal} kbps` : fmtUpper);
+      const durSec = parseCandidateDuration(cand.duration);
+      const durDisplay = durSec > 0
+        ? formatTime(durSec)
+        : (typeof cand.duration === 'string' && cand.duration.trim() ? cand.duration.trim() : '');
+      const durationText = durDisplay ? ` • ${icon('clock', { size: 13 })} ${escapeHtml(durDisplay)}` : '';
       const sizeNum = Number(cand.size);
       const sizeText = Number.isFinite(sizeNum) && sizeNum > 0 ? ` • ${icon('database', { size: 13 })} ${(sizeNum / 1024 / 1024).toFixed(1)} MB` : '';
       const sourceLabel = cand.source_name || cand.source || 'В сети';
+      const candUid = cand.candidate_id || cand.id || '';
       const canPreview = isCandidatePreviewSupported(cand);
       const isPlaying = canPreview && isCandidatePlaying(cand);
       const cardClass = isPlaying ? 'candidate-card preview-playing' : 'candidate-card';
@@ -329,13 +366,13 @@ export function setupSearch() {
             <div class="candidate-meta">
               <span class="candidate-artist">${escapeHtml(cand.artist || 'Неизвестный исполнитель')}</span>
               <span class="candidate-source-badge">${escapeHtml(sourceLabel)}</span>
-              <span class="candidate-badge ${badgeClass}">${badgeText}</span>
+              <span class="candidate-badge ${badgeClass}">${escapeHtml(badgeText)}</span>
               <span class="candidate-meta-details">${durationText}${sizeText}</span>
             </div>
           </div>
           <div class="candidate-actions">
             ${canPreview ? `
-              <button class="${previewBtnClass}" data-idx="${idx}" data-candidate-id="${escapeHtml(cand.candidate_id)}">
+              <button class="${previewBtnClass}" data-idx="${idx}" data-candidate-id="${escapeHtml(candUid)}">
                 ${icon(previewBtnIcon, { size: 14 })} <span>${previewBtnText}</span>
               </button>
             ` : ''}
@@ -430,10 +467,41 @@ export function setupSearch() {
     clearBtn.addEventListener('click', () => {
       clearTimeout(searchTimer);
       currentSearchId++;
+      if (libraryAbortController) {
+        libraryAbortController.abort();
+        libraryAbortController = null;
+      }
+      if (candidateAbortController) {
+        candidateAbortController.abort();
+        candidateAbortController = null;
+      }
       input.value = '';
       clearBtn.style.display = 'none';
       updateState('searchQuery', '');
       handleClearSearch();
     });
   }
+
+  window.addEventListener('search:mood-filter', async (e) => {
+    const activeQ = (input.value || state.searchQuery || '').trim();
+    if (activeQ.length < 2) return;
+    const mood = e.detail?.mood || 'all';
+    const effectiveMood = (mood && mood !== 'all') ? mood : null;
+    if (libraryAbortController) libraryAbortController.abort();
+    libraryAbortController = new AbortController();
+    const filterReqId = ++currentSearchId;
+    try {
+      const results = await fetchTracks(activeQ, 100, 0, 'relevance', effectiveMood, {
+        signal: libraryAbortController.signal
+      });
+      if (filterReqId !== currentSearchId) return;
+      currentLibraryResults = results || [];
+      updateState('tracks', currentLibraryResults);
+      renderTracksTable(currentLibraryResults, 'tracksTableContainer');
+      renderSearchTabsBar(activeQ);
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      console.warn('[Search] Ошибка фильтрации поиска по настроению:', err);
+    }
+  });
 }
