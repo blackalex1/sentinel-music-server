@@ -598,7 +598,7 @@ def test_tauri_desktop_cors_allowed(client):
         "https://tauri.localhost",
         "tauri://localhost",
         "http://localhost:8000",
-        "http://192.168.1.100:8000",
+        "http://192.168.0.25:8000",
         "http://10.0.0.5:8000",
         "http://172.16.0.10:8000"
     ]

@@ -95,7 +95,7 @@ def test_ssl_generate_self_signed(client, auth_headers, tmp_path, monkeypatch):
 
     res = client.post(
         "/api/system/ssl/generate",
-        json={"is_self_signed": True, "domain": "192.168.1.100"},
+        json={"is_self_signed": True, "domain": "192.0.2.10"},
         headers=auth_headers
     )
     assert res.status_code == 200

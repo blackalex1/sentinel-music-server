@@ -177,7 +177,7 @@ def test_auth_ip_utilities():
     assert is_docker_or_loopback_ip("localhost") is True
     assert is_docker_or_loopback_ip("172.17.0.2") is True
     assert is_docker_or_loopback_ip("172.31.255.1") is True
-    assert is_docker_or_loopback_ip("192.168.1.100") is False
+    assert is_docker_or_loopback_ip("192.0.2.10") is False
     assert is_docker_or_loopback_ip("10.0.0.5") is False
     assert is_docker_or_loopback_ip("not_an_ip") is False
 

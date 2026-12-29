@@ -560,7 +560,7 @@ def get_qr_available_hosts(
 @router.get("/qr/code")
 def get_qr_code(
     request: Request,
-    host: str | None = Query(None, description="Пользовательский адрес сервера (например http://192.168.1.100:8000)"),
+    host: str | None = Query(None, description="Пользовательский адрес сервера (например https://music.example.com)"),
     device_name: str = Query("Android Mobile (QR)", description="Имя подключаемого устройства"),
     create_new_session: bool = Query(True, description="Создать новый токен сессии для мобильного устройства"),
     current_user: User = Depends(get_current_user),

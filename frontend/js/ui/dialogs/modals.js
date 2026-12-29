@@ -218,7 +218,7 @@ export function setupModals() {
       }
     }
 
-    // 2. Надежный fallback для HTTP (локальная сеть LAN, http://192.168.1.X)
+    // 2. Надежный fallback для HTTP (локальная сеть LAN)
     if (!copied) {
       try {
         qrPayloadInput.focus();
